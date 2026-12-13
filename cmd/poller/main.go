@@ -21,7 +21,7 @@ func main() {
 	resetDB := flag.Bool("reset-db", false, "Reset database on startup (drops and recreates)")
 	flag.Parse()
 
-	adSpyConfig := config.LoadEnvConfig("settings.env")
+	adSpyConfig := config.LoadEnvConfig(".env")
 
 	ctx := context.Background()
 	if *resetDB {
