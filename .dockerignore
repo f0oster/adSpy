@@ -1,0 +1,24 @@
+.git
+.vscode
+.claude
+**/node_modules
+web/frontend/dist
+**/*.exe
+
+# Settings and credentials are supplied at runtime, never built in.
+**/.env
+**/.env.*
+**/*.env
+!**/*.example
+docker/secrets
+**/*.keytab
+**/*.kirbi
+**/*.ccache
+**/*.pem
+**/*.key
+**/*.crt
+**/*.cer
+**/*.der
+**/*.pfx
+**/*.p12
+**/*.dump
