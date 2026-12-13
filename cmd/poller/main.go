@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"f0oster/adspy/activedirectory"
@@ -47,6 +48,23 @@ func main() {
 	)
 	if err != nil {
 		log.Fatalf("failed to insert domain entry to database: %v", err)
+	}
+
+	// Resume from the last USN processed on a previous run. USNs are local to
+	// each domain controller, so a stored USN is only valid for the domain
+	// controller it came from.
+	storedDC, lastProcessedUSN, err := db.Client().GetDomainSyncState(ctx, adInstance.DomainId)
+	if err != nil {
+		log.Fatalf("failed to read domain sync state: %v", err)
+	}
+	if strings.EqualFold(storedDC, adInstance.DomainControllerFQDN) {
+		adInstance.HighestCommittedUSN = lastProcessedUSN
+		log.Printf("Resuming from USN %d", lastProcessedUSN)
+	} else {
+		log.Printf("Domain controller changed from %s to %s - starting from USN 0", storedDC, adInstance.DomainControllerFQDN)
+		if err := db.Client().ResetDomainSyncState(ctx, adInstance.DomainId, adInstance.DomainControllerFQDN); err != nil {
+			log.Fatalf("failed to reset domain sync state: %v", err)
+		}
 	}
 
 	// Persist AD schema to database
