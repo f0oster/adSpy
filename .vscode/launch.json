@@ -2,11 +2,21 @@
     "version": "0.2.0",
     "configurations": [
       {
-        "name": "Run main.go",
+        "name": "Run poller",
         "type": "go",
         "request": "launch",
         "mode": "auto",
-        "program": "${workspaceFolder}/main.go",
+        "program": "${workspaceFolder}/cmd/poller",
+        "cwd": "${workspaceFolder}",
+        "env": {},
+        "args": []
+      },
+      {
+        "name": "Run web",
+        "type": "go",
+        "request": "launch",
+        "mode": "auto",
+        "program": "${workspaceFolder}/cmd/web",
         "cwd": "${workspaceFolder}",
         "env": {},
         "args": []

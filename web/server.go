@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"strings"
 
 	"f0oster/adspy/config"
 	"f0oster/adspy/database"
@@ -26,19 +25,27 @@ type Server struct {
 
 // NewServer creates a new web server instance.
 func NewServer(db *database.Database, addr string, cfg config.ADSpyConfiguration) *Server {
-	// Create LDAP client for SID/GUID resolution
-	// gontsd expects full URL with scheme
-	ldapServer := cfg.DcFQDN
-	if !strings.HasPrefix(ldapServer, "ldap://") && !strings.HasPrefix(ldapServer, "ldaps://") {
-		ldapServer = "ldap://" + ldapServer + ":389"
+	// Create LDAP client for SID/GUID resolution. Like the poller it uses
+	// LDAPS with a channel-bound Kerberos bind; the keytab is used when one
+	// is configured and the password otherwise.
+	ldapServer := "ldaps://" + cfg.DcFQDN + ":636"
+	credential := "password"
+	if cfg.KeytabFile != "" {
+		credential = "keytab"
 	}
-	log.Printf("Creating LDAP client: Server=%s, BaseDN=%s, BindDN=%s", ldapServer, cfg.BaseDN, cfg.Username)
+	if cfg.TLSSkipVerify {
+		log.Printf("WARNING: LDAPS certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)")
+	}
+	log.Printf("Creating LDAP client: Server=%s, BaseDN=%s, Kerberos principal=%s (%s)", ldapServer, cfg.BaseDN, cfg.Username, credential)
 	ldapClient, err := gontsd.NewLDAPClient(gontsd.LDAPConfig{
-		Server:   ldapServer,
-		BaseDN:   cfg.BaseDN,
-		BindDN:   cfg.Username,
-		Password: cfg.Password,
-		UseTLS:   false,
+		Server:             ldapServer,
+		BaseDN:             cfg.BaseDN,
+		Username:           cfg.Username,
+		Realm:              cfg.Realm,
+		Password:           cfg.Password,
+		KeytabFile:         cfg.KeytabFile,
+		CAFile:             cfg.TLSCAFile,
+		InsecureSkipVerify: cfg.TLSSkipVerify,
 	})
 
 	var resolver *gontsd.Resolver

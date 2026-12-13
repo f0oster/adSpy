@@ -18,17 +18,15 @@ The tool monitors Active Directory for object-level changes, snapshots those cha
 
 **Poller** (`cmd/poller`) - Connects to AD, polls for changes, and writes them to the database.
 
-**Web** (`cmd/web`) - Frontend for viewing AD object diffs/change history.
+**Web** (`cmd/web`) - Frontend for viewing AD object diffs/change history. It also queries AD so that permission changes show account and attribute names rather than raw SIDs and GUIDs.
 
 ## Long-Term Goals
 
-- Support for Kerberos authentication, LDAPS, channel binding, and other basic security features  
 - Correlate changes back to the security principal that performed them
 
 ## Disclaimers
 
-- **Secure authentication is not yet implemented.**  
-  The current LDAP bind / authentication method is suitable for development/testing only.  
+- adSpy is still in early development and has only been tested in lab environments.  
   Do *not* run this tool in a real production Active Directory environment.
 
 ## Installation
@@ -44,30 +42,78 @@ go build -o adspy-poller ./cmd/poller
 cd web/frontend && bun install && bun run build && cd ../..
 go build -o adspy-web ./cmd/web
 
-# Run (in separate terminals)
+# Run (in separate terminals) from the folder containing your .env file
 ./adspy-poller
 ./adspy-web
 ```
 
+The first time you run the poller, pass `-reset-db` so it creates the `adspy` database and tables. Don't use the flag after that unless you want to start over, as it drops the existing database.
+
 ## Configuration
 
-Configure **adSpy** via the `settings.env` file. Note that adSpy will require a PostgreSQL instance to be set up and configured.
+adSpy is configured through a `.env` file in the directory you run it from, or through environment variables with the same names. You'll also need a PostgreSQL instance for it to write to.
 
-Example `settings.env`:
+Copy `.env.example` to `.env` and fill it in:
 
 ```env
-LDAP_BASE_DN="dc=example,dc=com"
-LDAP_DCFQDN="lab.dc.com"
-LDAP_USERNAME="svc-ldap@lab.dc.com"
+LDAP_BASEDN="dc=example,dc=com"
+LDAP_DCFQDN="dc01.example.com"
+LDAP_USERNAME="svc-adspy@example.com"
 LDAP_PASSWORD="password"
 LDAP_PAGESIZE=1000
 DB_MANAGEMENT_DSN=postgres://postgres:example@localhost:5432/postgres
 DB_ADSPY_DSN=postgres://postgres:example@localhost:5432/adspy
+
+# Optional
+LDAP_KEYTAB_FILE="/path/to/svc-adspy.keytab"  # use a keytab instead of the password
+LDAP_REALM="EXAMPLE.COM"                      # if it differs from the domain in LDAP_USERNAME
+LDAP_TLS_CA_FILE="/path/to/ca.pem"            # CA that issued the DC's LDAPS certificate
+LDAP_TLS_SKIP_VERIFY=false                    # skip certificate checks (lab use only)
 ```
+
+### LDAP authentication
+
+The poller and the web server both connect to the domain controller over LDAPS and authenticate with Kerberos, using channel binding. You can supply either a password or a keytab for the service account.
+
+## Running with Docker
+
+For local development there's a Compose stack in `docker/` that runs PostgreSQL, the poller and the web UI together.
+
+Copy `docker/.env.example` to `docker/.env`, fill in your settings, then start it:
+
+```bash
+docker compose -f docker/docker-compose.yml up --build
+```
+
+Once it's up, the web UI is at <http://localhost:8080> and PostgreSQL is available on `localhost:5432`.
+
+Keytabs and CA certificates go in `docker/secrets/`, which the containers see as `/secrets`:
+
+```env
+LDAP_KEYTAB_FILE=/secrets/svc-adspy.keytab
+```
+
+To wipe the database and start fresh:
+
+```bash
+docker compose -f docker/docker-compose.yml down -v
+```
+
+### Development Docker images
+
+Compose builds two images from `docker/Dockerfile`, one for the poller and one for the web server.
+
+- The web image already includes the built frontend, so there's no separate frontend container.
+- Both images are Alpine-based and run as a non-root user (`adspy`, UID 10001). Anything you put in `docker/secrets/` needs to be readable by that user.
+- The containers need to be able to resolve the domain controller in DNS, and reach it on ports 88 (Kerberos) and 636 (LDAPS).
+
+These images are meant for local development and aren't published anywhere.
 
 ## Service Account Permissions
 
 To monitor changes to objects in Active Directory, the service account needs read access to all of the objects that you intend to monitor for changes. By default, read permissions on most directory objects are already granted to `Authenticated Users` via membership to the `BUILTIN\Pre-Windows 2000 Compatible Access` security group. Some organizations rightfully choose to remove `Authenticated Users` from this group when hardening their environment to make directory reconnisaince and enumeration more challenging. In these cases, the simplest way to get up and running (and what I'd likely do) is to add the service account as a member of `BUILTIN\Pre-Windows 2000 Compatible Access` security group, but you should use your own judgement here - if appropriate, you can delegate more granular read permissions for the service account in line with your security posture.
+
+adSpy tracks changes to an object's owner, group and permissions (DACL). It doesn't track audit rules (SACL), since reading those requires the "Manage auditing and security log" privilege on the domain controllers.
 
 To detect object deletions in Active Directory, the service account needs read access to the Deleted Objects container. By default, only privileged users and groups hold permissions to query this container.
 

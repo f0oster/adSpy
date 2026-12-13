@@ -8,6 +8,7 @@ import (
 	"f0oster/adspy/activedirectory/schema"
 	"f0oster/adspy/config"
 
+	"github.com/f0oster/gokrb5/gssapi"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/google/uuid"
 )
@@ -23,7 +24,7 @@ func NewActiveDirectoryInstance(config config.ADSpyConfiguration) (*ActiveDirect
 		SchemaRegistry:       schema.NewSchemaRegistry(),
 	}
 
-	ok := ad.connect(config.Username, config.Password)
+	ok := ad.connect(config)
 
 	if !ok {
 		return nil, fmt.Errorf("failed to connect to the Active Directory Domain")
@@ -49,18 +50,61 @@ func NewActiveDirectoryInstance(config config.ADSpyConfiguration) (*ActiveDirect
 }
 
 // Connect to the Active Directory Domain Controller
-func (ad *ActiveDirectoryInstance) connect(username, password string) bool {
-	var err error
+//
+// The connection is LDAPS, authenticated with a Kerberos SASL/GSSAPI bind
+// that is tied to the TLS channel (RFC 5929 tls-server-end-point).
+func (ad *ActiveDirectoryInstance) connect(cfg config.ADSpyConfiguration) bool {
+	caFile, tlsSkipVerify := cfg.TLSCAFile, cfg.TLSSkipVerify
 
-	bindString := fmt.Sprintf("ldap://%s:389", ad.DomainControllerFQDN)
-	ad.ldapConnection, err = ldap.DialURL(bindString)
+	user, realm, err := splitPrincipal(cfg.Username, cfg.Realm)
+	if err != nil {
+		log.Printf("Invalid LDAP username: %v\n", err)
+		return false
+	}
+
+	krb5Client, err := newKerberosClient(user, realm, cfg.Password, cfg.KeytabFile, ad.DomainControllerFQDN)
+	if err != nil {
+		log.Printf("Failed to set up Kerberos: %v\n", err)
+		return false
+	}
+	if err := krb5Client.Login(); err != nil {
+		log.Printf("Failed to obtain a Kerberos TGT for %s@%s: %v\n", user, realm, err)
+		return false
+	}
+	// The tickets are only needed for the bind.
+	defer krb5Client.Destroy()
+
+	if tlsSkipVerify {
+		log.Printf("WARNING: LDAPS certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)\n")
+	}
+	tlsConfig, err := newTLSConfig(ad.DomainControllerFQDN, caFile, tlsSkipVerify)
+	if err != nil {
+		log.Printf("Failed to set up TLS: %v\n", err)
+		return false
+	}
+
+	bindString := fmt.Sprintf("ldaps://%s:636", ad.DomainControllerFQDN)
+	ad.ldapConnection, err = ldap.DialURL(bindString, ldap.DialWithTLSConfig(tlsConfig))
 	if err != nil {
 		log.Printf("Failed to connect to LDAP server: %v\n", err)
 		return false
 	}
 
-	// TODO: LDAPS, IWA/GSSAPI, etc
-	err = ad.ldapConnection.Bind(username, password)
+	tlsState, ok := ad.ldapConnection.TLSConnectionState()
+	if !ok {
+		ad.ldapConnection.Close()
+		log.Printf("Failed to read the TLS state of the LDAP connection\n")
+		return false
+	}
+	channelBindings, err := gssapi.NewTLSChannelBindingsFromState(&tlsState)
+	if err != nil {
+		ad.ldapConnection.Close()
+		log.Printf("Failed to build TLS channel bindings: %v\n", err)
+		return false
+	}
+
+	gssClient := &gssapiClient{krb5Client: krb5Client, bindings: channelBindings}
+	err = ad.ldapConnection.GSSAPIBind(gssClient, "ldap/"+ad.DomainControllerFQDN, "")
 	if err != nil {
 		ad.ldapConnection.Close()
 		log.Printf("Failed to bind to LDAP server: %v\n", err)
@@ -69,6 +113,7 @@ func (ad *ActiveDirectoryInstance) connect(username, password string) bool {
 
 	res, err := ad.ldapConnection.WhoAmI(nil)
 	if err != nil {
+		ad.ldapConnection.Close()
 		log.Printf("Failed to call WhoAmI(): %s\n", err)
 		return false
 	}
@@ -200,6 +245,14 @@ func (ad *ActiveDirectoryInstance) fetchDomainGUID() error {
 	return nil
 }
 
+// Security descriptor parts selectable with the LDAP_SERVER_SD_FLAGS control
+// (MS-ADTS 3.1.1.3.4.1.11).
+const (
+	sdFlagOwner int32 = 0x1
+	sdFlagGroup int32 = 0x2
+	sdFlagDACL  int32 = 0x4
+)
+
 // perform a paged LDAP query and callback per page
 func (ad *ActiveDirectoryInstance) ForEachLDAPPage(
 	filter string, pageSize uint32, pageHandlerCallback func(adInstance *ActiveDirectoryInstance, entries []*ldap.Entry) error,
@@ -207,7 +260,11 @@ func (ad *ActiveDirectoryInstance) ForEachLDAPPage(
 
 	log.Println("LDAPFilter:", filter)
 
+	// Request the owner, group and DACL parts of nTSecurityDescriptor. Leaving
+	// the flags at zero asks for the SACL as well, which needs
+	// SeSecurityPrivilege; without it AD omits the whole attribute.
 	sdFlagsControl := ldap.NewControlMicrosoftSDFlags()
+	sdFlagsControl.ControlValue = sdFlagOwner | sdFlagGroup | sdFlagDACL
 	pageControl := ldap.NewControlPaging(pageSize)
 	showDeletedControl := ldap.NewControlMicrosoftShowDeleted()
 	pageRequest := ldap.NewSearchRequest(

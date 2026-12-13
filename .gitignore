@@ -8,6 +8,9 @@
 *.so
 *.dylib
 
+# credentials
+*.keytab
+
 # Environment files (includes docker/.env)
 *.env
 
@@ -25,3 +28,35 @@ docker/docker-compose.override.yml
 
 # Go workspace file
 go.work
+
+# Credentials and secrets - never commit these.
+# .env and docker/.env are covered by *.env above; these catch the
+# other common spellings. Only *.example files are tracked.
+.env
+.env.*
+*.env.*
+!*.example
+
+# Docker local secrets (keytabs, CA certificates)
+docker/secrets/*
+!docker/secrets/.gitkeep
+
+# Kerberos keytabs, ticket caches and exported tickets
+*.keytab
+*.kirbi
+*.ccache
+krb5cc_*
+
+# Certificates and private keys
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.pfx
+*.p12
+
+# Database dumps
+*.dump
+*.pgdump
+*.sql.gz
