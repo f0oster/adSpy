@@ -245,6 +245,14 @@ func (ad *ActiveDirectoryInstance) fetchDomainGUID() error {
 	return nil
 }
 
+// Security descriptor parts selectable with the LDAP_SERVER_SD_FLAGS control
+// (MS-ADTS 3.1.1.3.4.1.11).
+const (
+	sdFlagOwner int32 = 0x1
+	sdFlagGroup int32 = 0x2
+	sdFlagDACL  int32 = 0x4
+)
+
 // perform a paged LDAP query and callback per page
 func (ad *ActiveDirectoryInstance) ForEachLDAPPage(
 	filter string, pageSize uint32, pageHandlerCallback func(adInstance *ActiveDirectoryInstance, entries []*ldap.Entry) error,
@@ -252,7 +260,11 @@ func (ad *ActiveDirectoryInstance) ForEachLDAPPage(
 
 	log.Println("LDAPFilter:", filter)
 
+	// Request the owner, group and DACL parts of nTSecurityDescriptor. Leaving
+	// the flags at zero asks for the SACL as well, which needs
+	// SeSecurityPrivilege; without it AD omits the whole attribute.
 	sdFlagsControl := ldap.NewControlMicrosoftSDFlags()
+	sdFlagsControl.ControlValue = sdFlagOwner | sdFlagGroup | sdFlagDACL
 	pageControl := ldap.NewControlPaging(pageSize)
 	showDeletedControl := ldap.NewControlMicrosoftShowDeleted()
 	pageRequest := ldap.NewSearchRequest(
