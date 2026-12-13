@@ -28,17 +28,37 @@ func (t SimpleStringFormatter) Interpret(values [][]byte) (interface{}, error) {
 	return t.transform(values)
 }
 
+// transform returns the values as strings. If any value is not valid UTF-8
+// the attribute holds binary data, and every value is base64-encoded instead
+// so that nothing is dropped. See IsText.
 func (t SimpleStringFormatter) transform(values [][]byte) ([]string, error) {
+	if !IsText(values) {
+		return EncodeBase64(values), nil
+	}
 	result := make([]string, len(values))
 	for i, b := range values {
-		if !utf8.Valid(b) {
-			return nil, fmt.Errorf("warning: [SimpleStringFormatter] transform performed base64 encode - data was a binary blob and not a valid utf8 string")
-			// result[i] = base64.StdEncoding.EncodeToString(b)
-		} else {
-			result[i] = string(b)
-		}
+		result[i] = string(b)
 	}
 	return result, nil
+}
+
+// IsText reports whether every value is valid UTF-8.
+func IsText(values [][]byte) bool {
+	for _, b := range values {
+		if !utf8.Valid(b) {
+			return false
+		}
+	}
+	return true
+}
+
+// EncodeBase64 returns each value base64-encoded.
+func EncodeBase64(values [][]byte) []string {
+	encoded := make([]string, len(values))
+	for i, b := range values {
+		encoded[i] = base64.StdEncoding.EncodeToString(b)
+	}
+	return encoded
 }
 
 type SIDFormatter struct{}
@@ -56,11 +76,14 @@ func (t SIDFormatter) transform(values [][]byte) ([]string, error) {
 		return nil, nil
 	}
 
+	// A value that is not a well-formed SID is kept base64-encoded rather
+	// than discarding the attribute. It cannot be mistaken for a SID string,
+	// which always starts with "S-".
 	sids := make([]string, 0, len(values))
 	for _, sidBytes := range values {
 		sid, err := ConvertSIDToString(sidBytes)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse SID: %w", err)
+			sid = base64.StdEncoding.EncodeToString(sidBytes)
 		}
 		sids = append(sids, sid)
 	}
@@ -259,9 +282,9 @@ type Base64Formatter struct {
 }
 
 func (t Base64Formatter) Normalize(values [][]byte) ([]string, error) {
-	sanitized := make([]string, len(values))
-	for i, b := range values {
-		sanitized[i] = base64.StdEncoding.EncodeToString(b)
-	}
-	return sanitized, nil
+	return EncodeBase64(values), nil
+}
+
+func (t Base64Formatter) Interpret(values [][]byte) (interface{}, error) {
+	return values, nil
 }
