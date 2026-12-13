@@ -3,11 +3,23 @@ package ldaphelpers
 import (
 	"f0oster/adspy/activedirectory/schema"
 	"f0oster/adspy/activedirectory/schema/accessors"
+	"f0oster/adspy/activedirectory/transformers"
 	"fmt"
 	"log"
+	"sync"
 
 	"github.com/go-ldap/ldap/v3"
 )
+
+// warned holds the attributes a normalization warning has been logged for,
+// so that each is reported once and not for every object on every poll.
+var warned sync.Map
+
+func warnOnce(attrName, format string, args ...any) {
+	if _, seen := warned.LoadOrStore(attrName, struct{}{}); !seen {
+		log.Printf(format, args...)
+	}
+}
 
 func ParseAttribute(
 	attr *ldap.EntryAttribute,
@@ -21,9 +33,16 @@ func ParseAttribute(
 	}
 
 	// --- Normalize ---
+	// A value is never dropped: if it cannot be normalized, or a text syntax
+	// turns out to hold binary data, it is stored base64-encoded instead.
 	normalizedStrings, normErr := fieldType.Normalizer.Normalize(byteValues)
 	if normErr != nil {
-		log.Printf("Failed to normalize %s: %v", attr.Name, normErr)
+		warnOnce(attr.Name, "Could not normalize %s (%s), storing it base64-encoded: %v",
+			attr.Name, fieldType.SyntaxName, normErr)
+		normalizedStrings = transformers.EncodeBase64(byteValues)
+	} else if _, isText := fieldType.Normalizer.(transformers.SimpleStringFormatter); isText && !transformers.IsText(byteValues) {
+		warnOnce(attr.Name, "%s (%s) is mapped as text but holds binary data, storing it base64-encoded",
+			attr.Name, fieldType.SyntaxName)
 	}
 	normalized := &accessors.NormalizedValue{Values: normalizedStrings}
 

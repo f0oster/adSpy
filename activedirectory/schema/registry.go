@@ -97,7 +97,7 @@ func (r *SchemaRegistry) registerSchemaSyntax() {
 
 	// Octet / Binary blobs
 	r.Register("2.5.5.10", "4", reflect.TypeOf([]byte{}), transformers.Base64Formatter{}, transformers.SimpleStringFormatter{}, "Octet String")
-	r.Register("2.5.5.10", "127", reflect.TypeOf([]byte{}), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Replica-Link")
+	r.Register("2.5.5.10", "127", reflect.TypeOf([]byte{}), transformers.Base64Formatter{}, transformers.Base64Formatter{}, "Replica-Link")
 
 	// Time
 	r.Register("2.5.5.11", "23", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "UTC-Time") // kept as string
@@ -107,7 +107,7 @@ func (r *SchemaRegistry) registerSchemaSyntax() {
 
 	// Security descriptor and SID
 	r.Register("2.5.5.15", "66", reflect.TypeOf(&gontsd.SecurityDescriptor{}), transformers.NTSecurityDescriptorFormatter{}, transformers.NTSecurityDescriptorFormatter{}, "NT-Sec-Desc")
-	r.Register("2.5.5.17", "4", reflect.TypeOf([]byte{}), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "SID")
+	r.Register("2.5.5.17", "4", reflect.TypeOf(""), transformers.SIDFormatter{}, transformers.SIDFormatter{}, "SID")
 
 }
 
@@ -133,26 +133,6 @@ func (r *SchemaRegistry) registerAttributeOverrides() {
 		Normalizer:  transformers.ADGuidFormatter{},
 	})
 
-	r.OverrideAttribute("objectSid", &AttributeFieldType{
-		GoType:      reflect.TypeOf(""),
-		SyntaxName:  "SID",
-		Interpreter: transformers.SIDFormatter{},
-		Normalizer:  transformers.SIDFormatter{},
-	})
-
-	r.OverrideAttribute("tokenGroups", &AttributeFieldType{
-		GoType:      reflect.TypeOf(""),
-		SyntaxName:  "SID",
-		Interpreter: transformers.SIDFormatter{},
-		Normalizer:  transformers.SIDFormatter{},
-	})
-
-	r.OverrideAttribute("msRTCSIP-OriginatorSid", &AttributeFieldType{
-		GoType:      reflect.TypeOf(""),
-		SyntaxName:  "SID",
-		Interpreter: transformers.SIDFormatter{},
-		Normalizer:  transformers.SIDFormatter{},
-	})
 }
 
 func (r *SchemaRegistry) init() {

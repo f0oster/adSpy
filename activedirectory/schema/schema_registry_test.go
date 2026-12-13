@@ -62,6 +62,30 @@ func TestSchemaRegistry_Lookup_Override(t *testing.T) {
 	}
 }
 
+func TestSchemaRegistry_Lookup_BinarySyntaxes(t *testing.T) {
+	r := schema.NewSchemaRegistry()
+
+	// Every SID-syntax attribute is decoded as a SID, not only objectSid.
+	for _, name := range []string{"objectSid", "sIDHistory", "securityIdentifier", "tokenGroups"} {
+		fieldType, err := r.Lookup("2.5.5.17", "4", name)
+		if err != nil {
+			t.Fatalf("Lookup failed for %s: %v", name, err)
+		}
+		if _, ok := fieldType.Normalizer.(transformers.SIDFormatter); !ok {
+			t.Errorf("%s Normalizer is %T, want SIDFormatter", name, fieldType.Normalizer)
+		}
+	}
+
+	// Replica-Link attributes (repsFrom, repsTo) are binary.
+	fieldType, err := r.Lookup("2.5.5.10", "127", "repsFrom")
+	if err != nil {
+		t.Fatalf("Lookup failed for repsFrom: %v", err)
+	}
+	if _, ok := fieldType.Normalizer.(transformers.Base64Formatter); !ok {
+		t.Errorf("repsFrom Normalizer is %T, want Base64Formatter", fieldType.Normalizer)
+	}
+}
+
 func TestSchemaRegistry_UnknownMapping(t *testing.T) {
 	r := schema.NewSchemaRegistry()
 
