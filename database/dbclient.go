@@ -219,6 +219,36 @@ func (r *DBClient) UpsertAttributeSchema(
 	return nil
 }
 
+// GetDomainSyncState returns the domain controller the stored USN belongs to
+// and the highest USN that has been processed from it.
+func (r *DBClient) GetDomainSyncState(
+	ctx context.Context,
+	domainID uuid.UUID,
+) (domainController string, lastProcessedUSN int64, err error) {
+	row, err := r.queries.GetDomainSyncState(ctx, uuidToPgtype(domainID))
+	if err != nil {
+		return "", 0, fmt.Errorf("get domain sync state failed: %w", err)
+	}
+	return row.DomainController, row.LastProcessedUsn.Int64, nil
+}
+
+// ResetDomainSyncState records a new domain controller for the domain and
+// clears the processed USN, since USNs are local to each domain controller.
+func (r *DBClient) ResetDomainSyncState(
+	ctx context.Context,
+	domainID uuid.UUID,
+	domainController string,
+) error {
+	err := r.queries.ResetDomainSyncState(ctx, sqlcgen.ResetDomainSyncStateParams{
+		DomainController: domainController,
+		DomainID:         uuidToPgtype(domainID),
+	})
+	if err != nil {
+		return fmt.Errorf("reset domain sync state failed: %w", err)
+	}
+	return nil
+}
+
 func (r *DBClient) UpdateDomainLastProcessedUSN(
 	ctx context.Context,
 	domainID uuid.UUID,
