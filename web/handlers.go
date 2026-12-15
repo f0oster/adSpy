@@ -55,15 +55,17 @@ func formatUUID(id pgtype.UUID) string {
 	return uuid.UUID(id.Bytes).String()
 }
 
-// pageParams reads the limit and offset query parameters.
-func pageParams(r *http.Request, defaultLimit, maxLimit int) (limit, offset int) {
+// pageParams reads the limit and offset query parameters. They are parsed
+// as 32-bit numbers, which is what the queries take: a value too large to
+// fit is ignored like any other bad value, instead of wrapping around.
+func pageParams(r *http.Request, defaultLimit, maxLimit int32) (limit, offset int32) {
 	q := r.URL.Query()
 	limit = defaultLimit
-	if parsed, err := strconv.Atoi(q.Get("limit")); err == nil && parsed > 0 && parsed <= maxLimit {
-		limit = parsed
+	if parsed, err := strconv.ParseInt(q.Get("limit"), 10, 32); err == nil && parsed > 0 && parsed <= int64(maxLimit) {
+		limit = int32(parsed)
 	}
-	if parsed, err := strconv.Atoi(q.Get("offset")); err == nil && parsed >= 0 {
-		offset = parsed
+	if parsed, err := strconv.ParseInt(q.Get("offset"), 10, 32); err == nil && parsed >= 0 {
+		offset = int32(parsed)
 	}
 	return limit, offset
 }
@@ -138,8 +140,8 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 		Search:         dnSearch,
 		NamingContext:  namingContext,
 		IncludeDeleted: includeDeleted,
-		RowLimit:       int32(limit),
-		RowOffset:      int32(offset),
+		RowLimit:       limit,
+		RowOffset:      offset,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to list objects")
@@ -163,7 +165,7 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 			row.ObjectID, row.ObjectType, row.Distinguishedname, row.NamingContext, row.UpdatedAt, row.DeletedAt))
 	}
 
-	writeJSON(w, http.StatusOK, api.ObjectList{Objects: objects, Total: total, Limit: limit, Offset: offset})
+	writeJSON(w, http.StatusOK, api.ObjectList{Objects: objects, Total: total, Limit: int(limit), Offset: int(offset)})
 }
 
 func (s *Server) handleGetObject(w http.ResponseWriter, r *http.Request) {
@@ -262,8 +264,8 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 	rows, err := queries.GetObjectTimeline(ctx, sqlcgen.GetObjectTimelineParams{
 		ObjectID:  objectID,
 		Attribute: attribute,
-		RowLimit:  int32(limit),
-		RowOffset: int32(offset),
+		RowLimit:  limit,
+		RowOffset: offset,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to get timeline")
@@ -296,7 +298,7 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 		versions = append(versions, version)
 	}
 
-	writeJSON(w, http.StatusOK, api.Timeline{Versions: versions, Total: total, Limit: limit, Offset: offset})
+	writeJSON(w, http.StatusOK, api.Timeline{Versions: versions, Total: total, Limit: int(limit), Offset: int(offset)})
 }
 
 // handleGetVersion returns the complete state of an object at one version.
@@ -443,16 +445,16 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 		Search:     likePattern(q.Get("search")),
 		Since:      since,
 		Until:      until,
-		RowLimit:   int32(limit + 1),
-		RowOffset:  int32(offset),
+		RowLimit:   limit + 1,
+		RowOffset:  offset,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to list changes")
 		return
 	}
 
-	feed := api.Feed{Items: make([]api.FeedItem, 0, len(rows)), Limit: limit, Offset: offset}
-	if len(rows) > limit {
+	feed := api.Feed{Items: make([]api.FeedItem, 0, len(rows)), Limit: int(limit), Offset: int(offset)}
+	if len(rows) > int(limit) {
 		feed.HasMore = true
 		rows = rows[:limit]
 	}
