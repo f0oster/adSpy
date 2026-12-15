@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"f0oster/adspy/activedirectory/schema"
@@ -267,4 +268,136 @@ func (s *PGStore) RunRetention(ctx context.Context, retention time.Duration) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// SweepResult reports what a check for missing objects found.
+type SweepResult struct {
+	// Deleted objects were recorded as live but are gone.
+	Deleted int64
+	// Restored objects were recorded as deleted but are there.
+	Restored int64
+}
+
+// MarkMissingDeleted marks as deleted every object that is recorded as live
+// but is not in present, which maps each naming context to the objects
+// found in it. An object recorded as deleted that is in present is marked
+// live again.
+//
+// An object that was found but whose GUID could not be read is matched by
+// its distinguished name instead, and is never marked deleted.
+//
+// Only objects last updated before startedAt are considered: an object
+// created while the directory was being listed is not in the list either.
+// A naming context whose list is empty is skipped, so that a search that
+// returned nothing cannot mark a whole partition as deleted.
+//
+// Each object marked gets a "deleted" version that repeats its last known
+// state. An object that has left the monitored part of the directory looks
+// the same from here and is marked too.
+func (s *PGStore) MarkMissingDeleted(ctx context.Context, present map[string]Present, startedAt time.Time) (SweepResult, error) {
+	var result SweepResult
+	err := s.markMissingDeleted(ctx, present, startedAt, &result)
+	return result, err
+}
+
+func (s *PGStore) markMissingDeleted(ctx context.Context, present map[string]Present, startedAt time.Time, result *SweepResult) error {
+	var contexts []string
+	var rows [][]any
+	unreadable := []string{}
+	for nc, found := range present {
+		if len(found.GUIDs) == 0 {
+			slog.Warn("no objects found in naming context, not checking it for deletions", "naming_context", nc)
+			continue
+		}
+		contexts = append(contexts, nc)
+		for _, guid := range found.GUIDs {
+			rows = append(rows, []any{pgUUID(guid)})
+		}
+		for _, dn := range found.UnreadableDNs {
+			unreadable = append(unreadable, strings.ToLower(dn))
+		}
+	}
+	if len(contexts) == 0 {
+		return nil
+	}
+
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin transaction failed: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, "CREATE TEMP TABLE present_objects (object_id UUID) ON COMMIT DROP"); err != nil {
+		return fmt.Errorf("create temp table failed: %w", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"present_objects"}, []string{"object_id"}, pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("load present objects failed: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "CREATE INDEX ON present_objects (object_id)"); err != nil {
+		return fmt.Errorf("index present objects failed: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx, `
+		WITH gone AS (
+			SELECT o.object_id, o.current_version_id
+			FROM Objects o
+			WHERE o.domain_id = $1
+			  AND o.deleted_at IS NULL
+			  AND o.naming_context = ANY($2)
+			  AND o.updated_at < $3
+			  AND o.current_version_id IS NOT NULL
+			  AND NOT EXISTS (SELECT 1 FROM present_objects p WHERE p.object_id = o.object_id)
+			  AND lower(o.distinguishedName) <> ALL($5::text[])
+		), recorded AS (
+			INSERT INTO ObjectVersions (
+				object_id, usn_changed, dc_invocation_id, change_type, observed_at, attributes_snapshot, modified_by
+			)
+			SELECT g.object_id, v.usn_changed, v.dc_invocation_id, 'deleted', now(), v.attributes_snapshot, $4
+			FROM gone g
+			JOIN ObjectVersions v ON v.version_id = g.current_version_id
+			RETURNING object_id, version_id
+		)
+		UPDATE Objects o
+		SET deleted_at = now(), current_version_id = r.version_id, updated_at = now()
+		FROM recorded r
+		WHERE o.object_id = r.object_id`,
+		pgUUID(s.DomainID), contexts, startedAt, versioning.ModifiedBySystem, unreadable)
+	if err != nil {
+		return fmt.Errorf("mark missing objects failed: %w", err)
+	}
+	result.Deleted = tag.RowsAffected()
+
+	// The reverse: an object recorded as deleted that is in the directory.
+	tag, err = tx.Exec(ctx, `
+		WITH back AS (
+			SELECT o.object_id, o.current_version_id
+			FROM Objects o
+			WHERE o.domain_id = $1
+			  AND o.deleted_at IS NOT NULL
+			  AND o.updated_at < $2
+			  AND o.current_version_id IS NOT NULL
+			  AND EXISTS (SELECT 1 FROM present_objects p WHERE p.object_id = o.object_id)
+		), recorded AS (
+			INSERT INTO ObjectVersions (
+				object_id, usn_changed, dc_invocation_id, change_type, observed_at, attributes_snapshot, modified_by
+			)
+			SELECT b.object_id, v.usn_changed, v.dc_invocation_id, 'restored', now(), v.attributes_snapshot, $3
+			FROM back b
+			JOIN ObjectVersions v ON v.version_id = b.current_version_id
+			RETURNING object_id, version_id
+		)
+		UPDATE Objects o
+		SET deleted_at = NULL, current_version_id = r.version_id, updated_at = now()
+		FROM recorded r
+		WHERE o.object_id = r.object_id`,
+		pgUUID(s.DomainID), startedAt, versioning.ModifiedBySystem)
+	if err != nil {
+		return fmt.Errorf("mark reappeared objects failed: %w", err)
+	}
+	result.Restored = tag.RowsAffected()
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit transaction failed: %w", err)
+	}
+	return nil
 }

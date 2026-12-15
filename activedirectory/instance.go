@@ -119,6 +119,37 @@ func (ad *ActiveDirectoryInstance) loadRootDSE() error {
 
 // loadSchema loads attributeSchema objects from the schema partition into
 // the registry. It can be called again to pick up schema changes.
+// ListObjectGUIDs passes the objectGUID of every live object under baseDN to
+// handle, one page at a time. Deleted objects are not included.
+//
+// Some objects can be listed but not read, such as CN=NTDS Quotas, and come
+// back without an objectGUID. Their distinguished names are passed as
+// unreadable, so the caller knows they exist.
+func (ad *ActiveDirectoryInstance) ListObjectGUIDs(baseDN string, handle func(guids []uuid.UUID, unreadable []string) error) error {
+	req := ldap.NewSearchRequest(
+		baseDN,
+		ldap.ScopeWholeSubtree,
+		ldap.NeverDerefAliases,
+		0, 0, false,
+		"(objectClass=*)",
+		[]string{"objectGUID"},
+		nil,
+	)
+	return ad.searchPaged(req, func(entries []*ldap.Entry) error {
+		guids := make([]uuid.UUID, 0, len(entries))
+		var unreadable []string
+		for _, entry := range entries {
+			guid, err := transformers.ADGuidToUUID(entry.GetRawAttributeValue("objectGUID"))
+			if err != nil {
+				unreadable = append(unreadable, entry.DN)
+				continue
+			}
+			guids = append(guids, guid)
+		}
+		return handle(guids, unreadable)
+	})
+}
+
 // ReloadSchema reads the attribute schema again, picking up attributes that
 // were added or changed since startup.
 func (ad *ActiveDirectoryInstance) ReloadSchema() error {

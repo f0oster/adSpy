@@ -14,8 +14,12 @@ export type {
   Feed,
   FeedItem,
   Health,
+  NamingContext,
+  PollFailure,
+  ObjectSummary,
   ChangeType,
   SDDiff as SDDiffResponse,
+  SDView,
   SIDInfo,
   ACEInfoDTO as ACE,
   ACEStateDTO as ACEState,
@@ -26,11 +30,14 @@ export type {
 export interface FetchObjectsParams {
   type?: string;
   search?: string;
+  namingContext?: string;
   limit?: number;
   offset?: number;
 }
 
 export interface FetchChangesParams {
+  /** Part of the object's name or distinguished name. */
+  search?: string;
   attribute?: string;
   type?: string;
   changeType?: string;
@@ -39,12 +46,4 @@ export interface FetchChangesParams {
   until?: string;
   limit?: number;
   offset?: number;
-}
-
-// Shared component types
-export interface ChangeCounts {
-  added: number;
-  removed: number;
-  moved: number;
-  unchanged: number;
 }

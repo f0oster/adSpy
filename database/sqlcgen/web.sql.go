@@ -11,6 +11,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countObjectTimeline = `-- name: CountObjectTimeline :one
+SELECT count(*) FROM ObjectVersions v
+WHERE v.object_id = $1
+  AND ($2::text = '' OR EXISTS (
+           SELECT 1 FROM AttributeChanges ac
+           JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
+           WHERE ac.version_id = v.version_id
+             AND lower(s.ldap_display_name) = lower($2)
+       ))
+`
+
+type CountObjectTimelineParams struct {
+	ObjectID  pgtype.UUID `json:"object_id"`
+	Attribute string      `json:"attribute"`
+}
+
+// How many versions GetObjectTimeline has to page through.
+func (q *Queries) CountObjectTimeline(ctx context.Context, arg CountObjectTimelineParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countObjectTimeline, arg.ObjectID, arg.Attribute)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countObjectVersions = `-- name: CountObjectVersions :one
 SELECT count(*) FROM ObjectVersions WHERE object_id = $1
 `
@@ -25,18 +49,26 @@ func (q *Queries) CountObjectVersions(ctx context.Context, objectID pgtype.UUID)
 const countObjectsForWeb = `-- name: CountObjectsForWeb :one
 SELECT COUNT(*) as total
 FROM Objects
-WHERE deleted_at IS NULL
-  AND ($1::text = '' OR object_type = $1)
-  AND ($2::text = '' OR distinguishedName ILIKE '%' || $2 || '%')
+WHERE ($1::boolean OR deleted_at IS NULL)
+  AND ($2::text = '' OR object_type = $2)
+  AND ($3::text = '' OR distinguishedName ILIKE '%' || $3 || '%' ESCAPE '\')
+  AND ($4::text = '' OR naming_context = $4)
 `
 
 type CountObjectsForWebParams struct {
-	ObjectType string `json:"object_type"`
-	Search     string `json:"search"`
+	IncludeDeleted bool   `json:"include_deleted"`
+	ObjectType     string `json:"object_type"`
+	Search         string `json:"search"`
+	NamingContext  string `json:"naming_context"`
 }
 
 func (q *Queries) CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countObjectsForWeb, arg.ObjectType, arg.Search)
+	row := q.db.QueryRow(ctx, countObjectsForWeb,
+		arg.IncludeDeleted,
+		arg.ObjectType,
+		arg.Search,
+		arg.NamingContext,
+	)
 	var total int64
 	err := row.Scan(&total)
 	return total, err
@@ -102,9 +134,53 @@ func (q *Queries) GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetO
 	return i, err
 }
 
+const getObjectSummary = `-- name: GetObjectSummary :one
+SELECT count(*) AS versions,
+       min(v.observed_at)::timestamptz AS first_seen_at,
+       max(COALESCE(v.when_changed, v.observed_at))::timestamptz AS last_changed_at,
+       COALESCE((
+           SELECT array_agg(DISTINCT s.ldap_display_name ORDER BY s.ldap_display_name)
+           FROM AttributeChanges ac
+           JOIN ObjectVersions cv ON cv.version_id = ac.version_id
+           JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
+           WHERE cv.object_id = $1
+       ), '{}')::text[] AS changed_attributes
+FROM ObjectVersions v
+WHERE v.object_id = $1
+`
+
+type GetObjectSummaryRow struct {
+	Versions          int64              `json:"versions"`
+	FirstSeenAt       pgtype.Timestamptz `json:"first_seen_at"`
+	LastChangedAt     pgtype.Timestamptz `json:"last_changed_at"`
+	ChangedAttributes []string           `json:"changed_attributes"`
+}
+
+// When an object was first and last recorded, how many versions it has, and
+// which attributes have ever changed on it.
+func (q *Queries) GetObjectSummary(ctx context.Context, objectID pgtype.UUID) (GetObjectSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getObjectSummary, objectID)
+	var i GetObjectSummaryRow
+	err := row.Scan(
+		&i.Versions,
+		&i.FirstSeenAt,
+		&i.LastChangedAt,
+		&i.ChangedAttributes,
+	)
+	return i, err
+}
+
 const getObjectTimeline = `-- name: GetObjectTimeline :many
 SELECT v.version_id, v.usn_changed, v.change_type, v.observed_at, v.when_changed, v.modified_by,
-       g.started_at AS gap_started_at, g.ended_at AS gap_ended_at
+       g.started_at AS gap_started_at, g.ended_at AS gap_ended_at,
+       (SELECT count(*) FROM ObjectVersions x
+        WHERE x.object_id = v.object_id AND x.version_id <= v.version_id)::bigint AS number,
+       COALESCE((
+           SELECT array_agg(s.ldap_display_name ORDER BY s.ldap_display_name)
+           FROM AttributeChanges ac
+           JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
+           WHERE ac.version_id = v.version_id
+       ), '{}')::text[] AS attributes
 FROM ObjectVersions v
 LEFT JOIN LATERAL (
     SELECT pg.started_at, pg.ended_at
@@ -115,12 +191,19 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) g ON true
 WHERE v.object_id = $1
+  AND ($2::text = '' OR EXISTS (
+           SELECT 1 FROM AttributeChanges ac
+           JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
+           WHERE ac.version_id = v.version_id
+             AND lower(s.ldap_display_name) = lower($2)
+       ))
 ORDER BY v.version_id DESC
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type GetObjectTimelineParams struct {
 	ObjectID  pgtype.UUID `json:"object_id"`
+	Attribute string      `json:"attribute"`
 	RowOffset int32       `json:"row_offset"`
 	RowLimit  int32       `json:"row_limit"`
 }
@@ -134,13 +217,22 @@ type GetObjectTimelineRow struct {
 	ModifiedBy   pgtype.Text        `json:"modified_by"`
 	GapStartedAt pgtype.Timestamptz `json:"gap_started_at"`
 	GapEndedAt   pgtype.Timestamptz `json:"gap_ended_at"`
+	Number       int64              `json:"number"`
+	Attributes   []string           `json:"attributes"`
 }
 
 // One page of an object's versions, newest first, without the snapshots.
 // gap_started_at and gap_ended_at are set when the version was recorded
 // while catching up after a period without polling.
+// number is the version's place in the object's history, counting from 1.
+// With attribute set, only versions that changed that attribute are returned.
 func (q *Queries) GetObjectTimeline(ctx context.Context, arg GetObjectTimelineParams) ([]GetObjectTimelineRow, error) {
-	rows, err := q.db.Query(ctx, getObjectTimeline, arg.ObjectID, arg.RowOffset, arg.RowLimit)
+	rows, err := q.db.Query(ctx, getObjectTimeline,
+		arg.ObjectID,
+		arg.Attribute,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +249,8 @@ func (q *Queries) GetObjectTimeline(ctx context.Context, arg GetObjectTimelinePa
 			&i.ModifiedBy,
 			&i.GapStartedAt,
 			&i.GapEndedAt,
+			&i.Number,
+			&i.Attributes,
 		); err != nil {
 			return nil, err
 		}
@@ -171,7 +265,6 @@ func (q *Queries) GetObjectTimeline(ctx context.Context, arg GetObjectTimelinePa
 const getObjectTypes = `-- name: GetObjectTypes :many
 SELECT DISTINCT object_type
 FROM Objects
-WHERE deleted_at IS NULL
 ORDER BY object_type
 `
 
@@ -324,21 +417,57 @@ func (q *Queries) ListChangedAttributes(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const listNamingContexts = `-- name: ListNamingContexts :many
+SELECT naming_context, count(*) AS objects
+FROM Objects
+GROUP BY naming_context
+ORDER BY count(*) DESC, naming_context
+`
+
+type ListNamingContextsRow struct {
+	NamingContext string `json:"naming_context"`
+	Objects       int64  `json:"objects"`
+}
+
+// The directory partitions that have recorded objects, largest first.
+func (q *Queries) ListNamingContexts(ctx context.Context) ([]ListNamingContextsRow, error) {
+	rows, err := q.db.Query(ctx, listNamingContexts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNamingContextsRow
+	for rows.Next() {
+		var i ListNamingContextsRow
+		if err := rows.Scan(&i.NamingContext, &i.Objects); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listObjectsForWeb = `-- name: ListObjectsForWeb :many
 SELECT object_id, object_type, distinguishedName, naming_context, updated_at, deleted_at
 FROM Objects
-WHERE deleted_at IS NULL
-  AND ($1::text = '' OR object_type = $1)
-  AND ($2::text = '' OR distinguishedName ILIKE '%' || $2 || '%')
-ORDER BY updated_at DESC
-LIMIT $4 OFFSET $3
+WHERE ($1::boolean OR deleted_at IS NULL)
+  AND ($2::text = '' OR object_type = $2)
+  AND ($3::text = '' OR distinguishedName ILIKE '%' || $3 || '%' ESCAPE '\')
+  AND ($4::text = '' OR naming_context = $4)
+ORDER BY updated_at DESC, object_id
+LIMIT $6 OFFSET $5
 `
 
 type ListObjectsForWebParams struct {
-	ObjectType string `json:"object_type"`
-	Search     string `json:"search"`
-	RowOffset  int32  `json:"row_offset"`
-	RowLimit   int32  `json:"row_limit"`
+	IncludeDeleted bool   `json:"include_deleted"`
+	ObjectType     string `json:"object_type"`
+	Search         string `json:"search"`
+	NamingContext  string `json:"naming_context"`
+	RowOffset      int32  `json:"row_offset"`
+	RowLimit       int32  `json:"row_limit"`
 }
 
 type ListObjectsForWebRow struct {
@@ -350,10 +479,13 @@ type ListObjectsForWebRow struct {
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
+// Most recently changed first. The UI says so.
 func (q *Queries) ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error) {
 	rows, err := q.db.Query(ctx, listObjectsForWeb,
+		arg.IncludeDeleted,
 		arg.ObjectType,
 		arg.Search,
+		arg.NamingContext,
 		arg.RowOffset,
 		arg.RowLimit,
 	)
@@ -383,7 +515,7 @@ func (q *Queries) ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebPa
 }
 
 const listRecentChanges = `-- name: ListRecentChanges :many
-SELECT v.version_id, v.object_id, o.distinguishedName, o.object_type, v.change_type,
+SELECT v.version_id, v.object_id, o.distinguishedName, o.object_type, o.deleted_at, v.change_type,
        v.usn_changed, v.observed_at, v.when_changed,
        COALESCE((
            SELECT array_agg(s.ldap_display_name ORDER BY s.ldap_display_name)
@@ -396,22 +528,24 @@ JOIN Objects o ON o.object_id = v.object_id
 WHERE ($1::text = '' OR o.object_type = $1)
   AND (v.change_type = $2::text
        OR ($2::text = '' AND v.change_type <> 'baseline'))
-  AND ($3::timestamptz IS NULL OR v.observed_at >= $3)
-  AND ($4::timestamptz IS NULL OR v.observed_at < $4)
-  AND ($5::text = '' OR EXISTS (
+  AND ($3::text = '' OR o.distinguishedName ILIKE '%' || $3 || '%' ESCAPE '\')
+  AND ($4::timestamptz IS NULL OR v.observed_at >= $4)
+  AND ($5::timestamptz IS NULL OR v.observed_at < $5)
+  AND ($6::text = '' OR EXISTS (
            SELECT 1
            FROM AttributeChanges ac
            JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
            WHERE ac.version_id = v.version_id
-             AND lower(s.ldap_display_name) = lower($5)
+             AND lower(s.ldap_display_name) = lower($6)
        ))
 ORDER BY v.version_id DESC
-LIMIT $7 OFFSET $6
+LIMIT $8 OFFSET $7
 `
 
 type ListRecentChangesParams struct {
 	ObjectType string             `json:"object_type"`
 	ChangeType string             `json:"change_type"`
+	Search     string             `json:"search"`
 	Since      pgtype.Timestamptz `json:"since"`
 	Until      pgtype.Timestamptz `json:"until"`
 	Attribute  string             `json:"attribute"`
@@ -424,6 +558,7 @@ type ListRecentChangesRow struct {
 	ObjectID          pgtype.UUID        `json:"object_id"`
 	Distinguishedname string             `json:"distinguishedname"`
 	ObjectType        string             `json:"object_type"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 	ChangeType        string             `json:"change_type"`
 	UsnChanged        int64              `json:"usn_changed"`
 	ObservedAt        pgtype.Timestamptz `json:"observed_at"`
@@ -438,6 +573,7 @@ func (q *Queries) ListRecentChanges(ctx context.Context, arg ListRecentChangesPa
 	rows, err := q.db.Query(ctx, listRecentChanges,
 		arg.ObjectType,
 		arg.ChangeType,
+		arg.Search,
 		arg.Since,
 		arg.Until,
 		arg.Attribute,
@@ -456,11 +592,56 @@ func (q *Queries) ListRecentChanges(ctx context.Context, arg ListRecentChangesPa
 			&i.ObjectID,
 			&i.Distinguishedname,
 			&i.ObjectType,
+			&i.DeletedAt,
 			&i.ChangeType,
 			&i.UsnChanged,
 			&i.ObservedAt,
 			&i.WhenChanged,
 			&i.Attributes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentPollFailures = `-- name: ListRecentPollFailures :many
+SELECT failure_id, object_id, distinguishedName, usn_changed, error, occurred_at
+FROM PollFailures
+ORDER BY failure_id DESC
+LIMIT $1
+`
+
+type ListRecentPollFailuresRow struct {
+	FailureID         int64              `json:"failure_id"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	Distinguishedname string             `json:"distinguishedname"`
+	UsnChanged        pgtype.Int8        `json:"usn_changed"`
+	Error             string             `json:"error"`
+	OccurredAt        pgtype.Timestamptz `json:"occurred_at"`
+}
+
+// Objects the poller could not record, newest first.
+func (q *Queries) ListRecentPollFailures(ctx context.Context, rowLimit int32) ([]ListRecentPollFailuresRow, error) {
+	rows, err := q.db.Query(ctx, listRecentPollFailures, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentPollFailuresRow
+	for rows.Next() {
+		var i ListRecentPollFailuresRow
+		if err := rows.Scan(
+			&i.FailureID,
+			&i.ObjectID,
+			&i.Distinguishedname,
+			&i.UsnChanged,
+			&i.Error,
+			&i.OccurredAt,
 		); err != nil {
 			return nil, err
 		}

@@ -35,6 +35,11 @@ const (
 	// ChangeMoved is a new state whose distinguished name differs, which
 	// covers both a move and a rename.
 	ChangeMoved = "moved"
+	// ChangeDeleted is the object being deleted: either its tombstone was
+	// seen, or it was found missing from the directory.
+	ChangeDeleted = "deleted"
+	// ChangeRestored is a deleted object being seen live again.
+	ChangeRestored = "restored"
 )
 
 // Service handles versioning business logic for Active Directory objects.
@@ -130,7 +135,10 @@ func (s *Service) processSnapshot(ctx context.Context, q *sqlcgen.Queries, snap 
 	}
 
 	changes := diff.FindChanges(previous, snap.Attributes, s.isSingleValued)
-	if len(changes) == 0 {
+	// A deleted object that is seen live again is recorded as restored even
+	// if none of its attributes differ.
+	reappeared := state.DeletedAt.Valid && !snap.IsDeleted
+	if len(changes) == 0 && !reappeared {
 		// Nothing that is tracked differs. Remember the USN so the object is
 		// skipped if this page is delivered again.
 		return q.UpdateObjectUSN(ctx, sqlcgen.UpdateObjectUSNParams{
@@ -139,14 +147,27 @@ func (s *Service) processSnapshot(ctx context.Context, q *sqlcgen.Queries, snap 
 		})
 	}
 
+	wasDeleted := state.DeletedAt.Valid
+	identity := objectIdentity{Type: snap.ObjectType, DN: snap.DN}
+
 	changeType := ChangeModified
-	// A deleted object's DN changes too, when it moves to Deleted Objects.
-	// Deletions are not tracked as such yet, so that stays a modification.
-	if !snap.IsDeleted && !strings.EqualFold(state.Distinguishedname, snap.DN) {
+	switch {
+	case snap.IsDeleted:
+		// A tombstone is renamed and moved to Deleted Objects, and loses
+		// most of its attributes. Keep what the object was called while it
+		// existed, so it can still be recognised.
+		identity = objectIdentity{Type: state.ObjectType, DN: state.Distinguishedname, DeletedAt: state.DeletedAt}
+		if !wasDeleted {
+			changeType = ChangeDeleted
+			identity.DeletedAt = deletionTime(snap)
+		}
+	case wasDeleted:
+		changeType = ChangeRestored
+	case !strings.EqualFold(state.Distinguishedname, snap.DN):
 		changeType = ChangeMoved
 	}
 
-	versionID, err := s.insertVersion(ctx, q, snap, changeType, opts)
+	versionID, err := s.insertVersion(ctx, q, snap, changeType, identity, opts)
 	if err != nil {
 		return err
 	}
@@ -161,12 +182,19 @@ func (s *Service) processSnapshot(ctx context.Context, q *sqlcgen.Queries, snap 
 }
 
 func (s *Service) createObject(ctx context.Context, q *sqlcgen.Queries, snap *snapshot.Snapshot, opts Options) error {
+	// An object first seen as a tombstone was deleted before adSpy knew it.
+	identity := objectIdentity{Type: snap.ObjectType, DN: snap.DN}
+	if snap.IsDeleted {
+		identity.DeletedAt = deletionTime(snap)
+	}
+
 	if err := q.InsertObject(ctx, sqlcgen.InsertObjectParams{
 		ObjectID:          pgUUID(snap.ObjectGUID),
 		ObjectType:        snap.ObjectType,
 		DistinguishedName: snap.DN,
 		NamingContext:     snap.NamingContext,
 		DomainID:          pgUUID(s.domainID),
+		DeletedAt:         identity.DeletedAt,
 	}); err != nil {
 		return fmt.Errorf("failed to insert object: %w", err)
 	}
@@ -175,7 +203,7 @@ func (s *Service) createObject(ctx context.Context, q *sqlcgen.Queries, snap *sn
 	if opts.Baseline {
 		changeType = ChangeBaseline
 	}
-	if _, err := s.insertVersion(ctx, q, snap, changeType, opts); err != nil {
+	if _, err := s.insertVersion(ctx, q, snap, changeType, identity, opts); err != nil {
 		return err
 	}
 
@@ -183,9 +211,27 @@ func (s *Service) createObject(ctx context.Context, q *sqlcgen.Queries, snap *sn
 	return nil
 }
 
+// objectIdentity is what the Objects row says about an object: what it is,
+// what it is called, and whether it is deleted.
+type objectIdentity struct {
+	Type      string
+	DN        string
+	DeletedAt pgtype.Timestamptz
+}
+
+// deletionTime is when a tombstone says the object was deleted: the last
+// change to it, or failing that, when the poller saw it.
+func deletionTime(snap *snapshot.Snapshot) pgtype.Timestamptz {
+	if snap.WhenChanged != nil {
+		return pgtype.Timestamptz{Time: *snap.WhenChanged, Valid: true}
+	}
+	return pgtype.Timestamptz{Time: snap.ObservedAt, Valid: true}
+}
+
 // insertVersion stores a version and makes it the object's current one.
 func (s *Service) insertVersion(
-	ctx context.Context, q *sqlcgen.Queries, snap *snapshot.Snapshot, changeType string, opts Options,
+	ctx context.Context, q *sqlcgen.Queries, snap *snapshot.Snapshot, changeType string,
+	identity objectIdentity, opts Options,
 ) (int64, error) {
 	snapshotJSON, err := json.Marshal(snap.Attributes)
 	if err != nil {
@@ -213,10 +259,11 @@ func (s *Service) insertVersion(
 
 	if err := q.UpdateObjectVersion(ctx, sqlcgen.UpdateObjectVersionParams{
 		ObjectID:          pgUUID(snap.ObjectGUID),
-		ObjectType:        snap.ObjectType,
-		DistinguishedName: snap.DN,
+		ObjectType:        identity.Type,
+		DistinguishedName: identity.DN,
 		LastProcessedUsn:  pgtype.Int8{Int64: snap.USNChanged, Valid: true},
 		CurrentVersionID:  pgtype.Int8{Int64: versionID, Valid: true},
+		DeletedAt:         identity.DeletedAt,
 	}); err != nil {
 		return 0, fmt.Errorf("failed to update object: %w", err)
 	}

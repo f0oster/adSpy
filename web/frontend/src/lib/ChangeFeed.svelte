@@ -1,13 +1,15 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onMount, untrack } from 'svelte';
     import { fetchChanges, fetchChangedAttributes, fetchObjectTypes } from './api';
     import type { FeedItem } from './types';
-    import { extractName, extractType, formatDate, formatFullDate, getErrorMessage, localInputToRFC3339 } from './utils';
-    import { links } from './router.svelte';
+    import {
+        extractName, extractType, formatTime, formatDay, formatRelative, formatFullDate, getErrorMessage,
+        localInputToRFC3339, summarizeAttributes, isTombstone, changeLabels, changeTone, parentPath,
+    } from './utils';
+    import { router, links } from './router.svelte';
 
     const PAGE_SIZE = 50;
-    // How many attribute names to list on one feed entry before summarising.
-    const MAX_ATTRIBUTES_SHOWN = 6;
+    const REFRESH_MS = 15_000;
 
     let items: FeedItem[] = $state([]);
     let hasMore = $state(false);
@@ -15,21 +17,39 @@
     let loadingMore = $state(false);
     let error: string | null = $state(null);
 
+    // The filters. They are kept in the URL, so a filtered feed can be
+    // bookmarked and shared.
+    let search = $state('');
     let attribute = $state('');
     let objectType = $state('');
     let changeType = $state('');
     let since = $state('');
     let until = $state('');
 
+    let autoRefresh = $state(true);
+    let now = $state(Date.now());
+
     let attributeNames: string[] = $state([]);
     let objectTypes: string[] = $state([]);
 
     // Guards against an older, slower request overwriting a newer one.
     let requestId = 0;
-    let attributeTimeout: ReturnType<typeof setTimeout> | undefined;
+    let typingTimeout: ReturnType<typeof setTimeout> | undefined;
 
-    function filters() {
+    function currentQuery(): Record<string, string> {
         return {
+            search: search.trim(),
+            attribute: attribute.trim(),
+            type: objectType,
+            change_type: changeType,
+            since,
+            until,
+        };
+    }
+
+    function requestParams() {
+        return {
+            search: search.trim(),
             attribute: attribute.trim(),
             type: objectType,
             changeType,
@@ -38,17 +58,68 @@
         };
     }
 
-    let filtered = $derived(Boolean(attribute.trim() || objectType || changeType || since || until));
+    // "From" later than "To" can match nothing.
+    let rangeInverted = $derived(Boolean(since && until && new Date(since) > new Date(until)));
+
+    let filtered = $derived(Boolean(search.trim() || attribute.trim() || objectType || changeType || since || until));
+
+    // The query of the URL the filters were last written to. When the URL
+    // shows something else, it was changed from outside (a link, or the
+    // back button) and the filters follow it.
+    let writtenQuery: string | null = null;
+
+    $effect(() => {
+        const route = router.current;
+        if (route.name !== 'changes') return;
+        const query = links.changes(route.query);
+        if (query !== writtenQuery) {
+            search = route.query.search ?? '';
+            attribute = route.query.attribute ?? '';
+            objectType = route.query.type ?? '';
+            // A link may carry a kind of change that does not exist.
+            const kind = route.query.change_type ?? '';
+            changeType = kind === 'baseline' || kind in changeLabels ? kind : '';
+            since = route.query.since ?? '';
+            until = route.query.until ?? '';
+            writtenQuery = query;
+        }
+        // Reload only when the URL changes, not on every keystroke.
+        untrack(load);
+    });
+
+    /** Puts the filters in the URL, which reloads the feed. */
+    function applyFilters() {
+        const href = links.changes(currentQuery());
+        if (href === writtenQuery) return;
+        writtenQuery = href;
+        router.replace(href);
+    }
+
+    function onTyping() {
+        if (typingTimeout) clearTimeout(typingTimeout);
+        typingTimeout = setTimeout(applyFilters, 300);
+    }
+
+    function clearFilters() {
+        search = '';
+        attribute = '';
+        objectType = '';
+        changeType = '';
+        since = '';
+        until = '';
+        applyFilters();
+    }
 
     async function load() {
         const id = ++requestId;
         loading = true;
         error = null;
         try {
-            const feed = await fetchChanges({ ...filters(), limit: PAGE_SIZE, offset: 0 });
+            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, offset: 0 });
             if (id !== requestId) return;
             items = feed.items;
             hasMore = feed.has_more;
+            now = Date.now();
         } catch (e) {
             if (id !== requestId) return;
             error = getErrorMessage(e);
@@ -64,7 +135,7 @@
         const id = requestId;
         loadingMore = true;
         try {
-            const feed = await fetchChanges({ ...filters(), limit: PAGE_SIZE, offset: items.length });
+            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, offset: items.length });
             if (id !== requestId) return;
             // New changes may have arrived since the first page, shifting
             // the offsets; skip anything already shown.
@@ -78,200 +149,205 @@
         }
     }
 
-    function onAttributeInput() {
-        if (attributeTimeout) clearTimeout(attributeTimeout);
-        attributeTimeout = setTimeout(load, 300);
+    /** Adds changes recorded since the feed was loaded to the top. */
+    async function refresh() {
+        if (loading || loadingMore || document.hidden) return;
+        const id = requestId;
+        try {
+            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, offset: 0 });
+            if (id !== requestId) return;
+            const shown = new Set(items.map((item) => item.version_id));
+            const fresh = feed.items.filter((item) => !shown.has(item.version_id));
+            if (fresh.length > 0) items = [...fresh, ...items];
+            now = Date.now();
+        } catch {
+            // The health banner reports a server that cannot be reached.
+        }
     }
 
-    function clearFilters() {
-        attribute = '';
-        objectType = '';
-        changeType = '';
-        since = '';
-        until = '';
-        load();
+    // When a change happened. An object seen for the first time has no
+    // change to date: the time shown is when adSpy first saw it, which is
+    // also what the feed is ordered by.
+    function itemTime(item: FeedItem): string {
+        return item.change_type === 'baseline' ? item.observed_at : (item.when_changed ?? item.observed_at);
+    }
+
+    function isRecent(time: string, now: number): boolean {
+        return now - new Date(time).getTime() < 24 * 60 * 60 * 1000;
     }
 
     onMount(() => {
-        load();
         fetchChangedAttributes().then((names) => (attributeNames = names)).catch(() => {});
         fetchObjectTypes().then((types) => (objectTypes = types)).catch(() => {});
+        const timer = setInterval(() => {
+            if (autoRefresh) refresh();
+        }, REFRESH_MS);
         return () => {
-            if (attributeTimeout) clearTimeout(attributeTimeout);
+            clearInterval(timer);
+            if (typingTimeout) clearTimeout(typingTimeout);
         };
     });
 </script>
 
-<div class="feed">
-    <header class="feed-header">
-        <h2>Recent changes</h2>
-        <div class="filters">
-            <label>
-                Attribute
-                <input
-                    type="text"
-                    list="changed-attributes"
-                    placeholder="Any"
-                    bind:value={attribute}
-                    oninput={onAttributeInput}
-                />
-                <datalist id="changed-attributes">
-                    {#each attributeNames as name}
-                        <option value={name}></option>
-                    {/each}
-                </datalist>
-            </label>
-            <label>
-                Object type
-                <select bind:value={objectType} onchange={load}>
-                    <option value="">Any</option>
-                    {#each objectTypes as type}
-                        <option value={type}>{extractType(type)}</option>
-                    {/each}
-                </select>
-            </label>
-            <label>
-                Change
-                <select bind:value={changeType} onchange={load}>
-                    <option value="">Created, modified, moved</option>
-                    <option value="created">Created</option>
-                    <option value="modified">Modified</option>
-                    <option value="moved">Moved or renamed</option>
-                    <option value="baseline">Baseline (first seen)</option>
-                </select>
-            </label>
-            <label>
-                From
-                <input type="datetime-local" bind:value={since} onchange={load} />
-            </label>
-            <label>
-                To
-                <input type="datetime-local" bind:value={until} onchange={load} />
-            </label>
-            {#if filtered}
-                <button class="clear" onclick={clearFilters}>Clear filters</button>
-            {/if}
-        </div>
-    </header>
-
-    <div class="feed-list">
-        {#if loading}
-            <div class="status">Loading changes...</div>
-        {:else if error && items.length === 0}
-            <div class="status error">{error}</div>
-        {:else if items.length === 0}
-            <div class="status">
-                {filtered
-                    ? 'No changes match these filters.'
-                    : 'No changes have been recorded yet. Changes appear here once the poller has seen them.'}
-            </div>
-        {:else}
-            <ul>
-                {#each items as item (item.version_id)}
-                    <li>
-                        <a class="item" href={links.version(item.object_id, item.version_id)}>
-                            <span class="when" title={formatFullDate(item.when_changed ?? item.observed_at)}>
-                                {formatDate(item.when_changed ?? item.observed_at)}
-                            </span>
-                            <span class="change-type {item.change_type}">{item.change_type}</span>
-                            <span class="type-badge" title={item.object_type}>{extractType(item.object_type)}</span>
-                            <span class="what">
-                                <span class="name" title={item.dn}>{extractName(item.dn)}</span>
-                                {#if item.attributes.length > 0}
-                                    <span class="attributes">
-                                        {item.attributes.slice(0, MAX_ATTRIBUTES_SHOWN).join(', ')}{#if item.attributes.length > MAX_ATTRIBUTES_SHOWN}, and {item.attributes.length - MAX_ATTRIBUTES_SHOWN} more{/if}
-                                    </span>
-                                {/if}
-                            </span>
-                        </a>
-                    </li>
-                {/each}
-            </ul>
-            {#if error}
-                <div class="status error">{error}</div>
-            {/if}
-            {#if hasMore}
-                <button class="load-more" onclick={loadMore} disabled={loadingMore}>
-                    {loadingMore ? 'Loading...' : 'Show older changes'}
-                </button>
-            {/if}
-        {/if}
+<div class="page-head">
+    <div>
+        <h1>Recent changes</h1>
+        <p>What changed in the directory, newest first.</p>
     </div>
+    <label class="auto-refresh">
+        <input type="checkbox" bind:checked={autoRefresh} />
+        Show new changes as they arrive
+    </label>
 </div>
 
+<section class="panel filters" aria-label="Filters">
+    <label class="field">
+        Object
+        <input type="text" placeholder="Name or DN" bind:value={search} oninput={onTyping} />
+    </label>
+    <label class="field">
+        Attribute
+        <input type="text" list="changed-attributes" placeholder="Any" bind:value={attribute} oninput={onTyping} />
+        <datalist id="changed-attributes">
+            {#each attributeNames as name}
+                <option value={name}></option>
+            {/each}
+        </datalist>
+    </label>
+    <label class="field">
+        Object type
+        <select bind:value={objectType} onchange={applyFilters}>
+            <option value="">Any</option>
+            {#each objectTypes as type}
+                <option value={type}>{extractType(type)}</option>
+            {/each}
+            <!-- A link may name a type no object has. Show it, so the
+                 filter in force is visible. -->
+            {#if objectType && !objectTypes.includes(objectType)}
+                <option value={objectType}>{extractType(objectType)} (no such objects)</option>
+            {/if}
+        </select>
+    </label>
+    <label class="field">
+        Change
+        <select bind:value={changeType} onchange={applyFilters}>
+            <option value="">Everything except first seen</option>
+            <option value="created">Created</option>
+            <option value="modified">Modified</option>
+            <option value="moved">Moved or renamed</option>
+            <option value="deleted">Deleted</option>
+            <option value="restored">Restored</option>
+            <option value="baseline">Baseline (first seen)</option>
+        </select>
+    </label>
+    <label class="field">
+        From
+        <input type="datetime-local" bind:value={since} onchange={applyFilters} />
+    </label>
+    <label class="field">
+        To
+        <input type="datetime-local" bind:value={until} onchange={applyFilters} />
+    </label>
+    {#if filtered}
+        <button class="clear" onclick={clearFilters}>Clear filters</button>
+    {/if}
+</section>
+
+{#if loading}
+    <div class="empty">Loading changes...</div>
+{:else if error && items.length === 0}
+    <div class="empty error">{error}</div>
+{:else if items.length === 0}
+    <div class="empty">
+        {#if rangeInverted}
+            <strong>Nothing can match</strong>
+            The "From" time is after the "To" time. Swap them to see changes.
+        {:else if filtered}
+            <strong>No changes match these filters</strong>
+            <button class="link-btn" onclick={clearFilters}>Clear filters</button>
+        {:else}
+            <strong>No changes have been recorded yet</strong>
+            Changes appear here once the poller has seen them.
+        {/if}
+    </div>
+{:else}
+    <section class="panel list">
+        <ul>
+            {#each items as item, i (item.version_id)}
+                {@const time = itemTime(item)}
+                {@const day = formatDay(time, now)}
+                {#if i === 0 || formatDay(itemTime(items[i - 1]), now) !== day}
+                    <li class="day label">{day}</li>
+                {/if}
+                <li>
+                    <a class="item" href={links.version(item.object_id, item.version_id)}>
+                        <span class="when" title={formatFullDate(time)}>
+                            {formatTime(time)}
+                            {#if isRecent(time, now)}
+                                <span class="ago">{formatRelative(time, now)}</span>
+                            {/if}
+                        </span>
+                        <span class="kind">
+                            <span class="tag {changeTone[item.change_type] ?? ''}">{changeLabels[item.change_type] ?? item.change_type}</span>
+                        </span>
+                        <span class="what">
+                            <span class="name" title={item.dn}>
+                                <strong>{extractName(item.dn)}</strong>
+                                {#if item.object_deleted || isTombstone(item.dn, item.object_type)}
+                                    <span class="tag red">Deleted</span>
+                                {/if}
+                                {#if parentPath(item.dn)}
+                                    <span class="path">{parentPath(item.dn)}</span>
+                                {/if}
+                            </span>
+                            {#if item.attributes.length > 0}
+                                <span class="attributes" title={item.attributes.join(', ')}>
+                                    {summarizeAttributes(item.attributes)}
+                                </span>
+                            {/if}
+                        </span>
+                        <span class="type"><span class="tag" title={item.object_type}>{extractType(item.object_type)}</span></span>
+                    </a>
+                </li>
+            {/each}
+        </ul>
+    </section>
+    {#if error}
+        <p class="error-text">{error}</p>
+    {/if}
+    {#if hasMore}
+        <button class="load-more" onclick={loadMore} disabled={loadingMore}>
+            {loadingMore ? 'Loading...' : 'Show older changes'}
+        </button>
+    {/if}
+{/if}
+
 <style>
-    .feed {
+    .auto-refresh {
         display: flex;
-        flex-direction: column;
-        height: 100%;
-        overflow: hidden;
-    }
-
-    .feed-header {
-        padding-bottom: 1rem;
-        margin-bottom: 1rem;
-        border-bottom: 1px solid var(--border-subtle);
-    }
-
-    h2 {
-        margin: 0 0 1rem;
-        font-size: 1.25rem;
-        font-weight: 500;
-        color: var(--text-primary);
-    }
-
-    .filters {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: flex-end;
-        gap: 0.75rem 1rem;
-    }
-
-    label {
-        display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
-        font-size: 0.75rem;
-        color: var(--text-muted);
-    }
-
-    input,
-    select {
-        padding: 0.45rem 0.6rem;
-        min-width: 10rem;
-        background: var(--bg-surface);
-        border: 1px solid var(--border-medium);
-        border-radius: 6px;
-        color: var(--text-primary);
-        font: inherit;
-        font-size: 0.85rem;
-        color-scheme: dark;
-    }
-
-    input:focus,
-    select:focus {
-        outline: none;
-        border-color: var(--accent-primary);
-    }
-
-    .clear {
-        padding: 0.45rem 0.75rem;
-        background: none;
-        border: 1px solid var(--border-medium);
-        border-radius: 6px;
-        color: var(--text-secondary);
-        font-size: 0.85rem;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+        font-size: 13px;
         cursor: pointer;
     }
 
-    .clear:hover {
-        color: var(--text-primary);
-        background: var(--bg-hover);
+    .auto-refresh input {
+        accent-color: var(--accent);
     }
 
-    .feed-list {
-        flex: 1;
-        overflow-y: auto;
+    .filters {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 12px;
+        padding: 14px 16px;
+        align-items: end;
+        overflow: visible;
+    }
+
+    .clear {
+        height: 34px;
+        justify-self: start;
     }
 
     ul {
@@ -280,101 +356,105 @@
         padding: 0;
     }
 
+    .day {
+        padding: 9px 20px 7px;
+        background: var(--inset);
+        border-top: 1px solid var(--line);
+    }
+
+    li:first-child.day {
+        border-top: 0;
+    }
+
     .item {
         display: grid;
-        grid-template-columns: 8.5rem 5.5rem 9rem 1fr;
+        grid-template-columns: 124px 132px minmax(0, 1fr) auto;
+        gap: 14px;
         align-items: baseline;
-        gap: 1rem;
-        padding: 0.7rem 1rem;
-        border-radius: 6px;
-        color: var(--text-secondary);
-        text-decoration: none;
+        padding: 9px 20px;
+        border-top: 1px solid var(--line);
+        color: var(--text);
     }
 
     .item:hover {
-        background: var(--bg-surface);
-        color: var(--text-primary);
+        background: var(--surface2);
+        text-decoration: none;
     }
 
     .when {
-        font-size: 0.85rem;
-        color: var(--text-muted);
+        color: var(--muted);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
         white-space: nowrap;
     }
 
-    .change-type {
-        font-size: 0.75rem;
-        font-weight: 500;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--text-secondary);
-    }
-
-    .change-type.created {
-        color: var(--diff-add);
-    }
-
-    .change-type.moved {
-        color: var(--diff-move);
-    }
-
-    .change-type.baseline {
-        color: var(--text-muted);
-    }
-
-    .type-badge {
-        overflow: hidden;
-        font-size: 0.8rem;
-        color: var(--accent-primary);
-        text-overflow: ellipsis;
-        white-space: nowrap;
+    .ago {
+        font-size: 11px;
+        margin-left: 6px;
     }
 
     .what {
+        min-width: 0;
         display: flex;
         flex-direction: column;
-        min-width: 0;
     }
 
     .name {
-        overflow: hidden;
-        color: var(--text-primary);
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        flex-wrap: wrap;
+        min-width: 0;
+    }
+
+    .name strong {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+    }
+
+    .path {
+        color: var(--muted);
+        font-size: 12px;
     }
 
     .attributes {
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--muted);
         overflow: hidden;
-        font-size: 0.8rem;
-        color: var(--text-muted);
         text-overflow: ellipsis;
         white-space: nowrap;
-    }
-
-    .status {
-        padding: 3rem 1rem;
-        text-align: center;
-        color: var(--text-muted);
-    }
-
-    .status.error {
-        color: var(--diff-remove);
     }
 
     .load-more {
         display: block;
-        width: 100%;
-        margin: 1rem 0;
-        padding: 0.75rem;
-        background: var(--bg-surface);
-        border: 1px solid var(--border-subtle);
-        border-radius: 8px;
-        color: var(--text-secondary);
-        cursor: pointer;
+        margin: 0 auto;
     }
 
-    .load-more:hover:not(:disabled) {
-        background: var(--bg-hover);
-        color: var(--text-primary);
+    @media (max-width: 820px) {
+        /* Each change becomes two lines: when and what kind, then what. */
+        .item {
+            grid-template-columns: auto auto minmax(0, 1fr);
+            gap: 4px 12px;
+            padding: 10px 14px;
+        }
+
+        .what {
+            grid-column: 1 / -1;
+            grid-row: 2;
+        }
+
+        .type {
+            justify-self: end;
+        }
+
+        .day {
+            padding-left: 14px;
+            padding-right: 14px;
+        }
+
+        .attributes {
+            white-space: normal;
+        }
     }
 </style>

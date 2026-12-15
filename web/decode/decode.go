@@ -3,6 +3,8 @@
 package decode
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
@@ -77,6 +79,8 @@ func Value(attribute, value string) (decoded string, ok bool) {
 			decoded = strings.TrimPrefix(decoded+" | DISTRIBUTION", " | ")
 		}
 		return decoded, ok
+	case "ms-ds-consistencyguid":
+		return guid(value)
 	case "samaccounttype":
 		n, ok := parse(value)
 		if !ok {
@@ -88,6 +92,18 @@ func Value(attribute, value string) (decoded string, ok bool) {
 		return fmt.Sprintf("0x%08X", n), true
 	}
 	return "", false
+}
+
+// guid reads a base64 value of 16 bytes as a GUID in the byte order the
+// directory stores them in, which is how objectGUID is written.
+func guid(value string) (string, bool) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "base64:"))
+	if err != nil || len(raw) != 16 {
+		return "", false
+	}
+	return fmt.Sprintf("%08x-%04x-%04x-%x-%x",
+		binary.LittleEndian.Uint32(raw[0:4]), binary.LittleEndian.Uint16(raw[4:6]),
+		binary.LittleEndian.Uint16(raw[6:8]), raw[8:10], raw[10:16]), true
 }
 
 // Values explains every value of an attribute. It returns nil when there is

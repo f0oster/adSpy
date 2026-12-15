@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -128,6 +129,12 @@ func TestAPI_TimelineChangesAndVersion(t *testing.T) {
 		t.Fatalf("timeline has %d of %d versions, want 2 of 2", len(timeline.Versions), timeline.Total)
 	}
 	newest, oldest := timeline.Versions[0], timeline.Versions[1]
+	if len(newest.Attributes) != 2 || newest.Attributes[0] != "member" || newest.Attributes[1] != "userAccountControl" {
+		t.Errorf("newest version names changed attributes %v, want [member userAccountControl]", newest.Attributes)
+	}
+	if oldest.Attributes == nil || len(oldest.Attributes) != 0 {
+		t.Errorf("baseline version names changed attributes %v, want an empty list", oldest.Attributes)
+	}
 	if newest.ChangeType != "modified" || oldest.ChangeType != "baseline" {
 		t.Errorf("change types are %q then %q, want modified then baseline", newest.ChangeType, oldest.ChangeType)
 	}
@@ -245,8 +252,12 @@ func TestAPI_ChangeFeed(t *testing.T) {
 	check("?change_type=moved", "moved")
 	check("?attribute=DESCRIPTION", "moved", "modified")
 	check("?attribute=member")
+	// Matches the object's current DN: alice, now in OU=Staff, and the staff group.
+	check("?search=STAFF", "moved", "modified", "created")
+	check("?search=cn%3Dstaff", "created")
+	check("?search=nobody")
 	check("?type="+url.QueryEscape(group.ObjectType), "created")
-	check("?since="+url.QueryEscape(time.Now().Add(time.Hour).Format(time.RFC3339)))
+	check("?since=" + url.QueryEscape(time.Now().Add(time.Hour).Format(time.RFC3339)))
 	check("?until="+url.QueryEscape(time.Now().Add(time.Hour).Format(time.RFC3339)), "moved", "modified", "created")
 
 	paged := check("?limit=2", "moved", "modified")
@@ -255,7 +266,7 @@ func TestAPI_ChangeFeed(t *testing.T) {
 	}
 	check("?limit=2&offset=2", "created")
 
-	if code := f.get("/api/changes?change_type=deleted", nil); code != http.StatusBadRequest {
+	if code := f.get("/api/changes?change_type=exploded", nil); code != http.StatusBadRequest {
 		t.Errorf("unknown change type: status %d, want 400", code)
 	}
 	if code := f.get("/api/changes?since=yesterday", nil); code != http.StatusBadRequest {
@@ -293,6 +304,25 @@ func TestAPI_ObjectLookup(t *testing.T) {
 	if list.Total != 1 || len(list.Objects) != 1 || list.Objects[0].ID != alice.String() {
 		t.Errorf("substring search: %+v", list)
 	}
+
+	config := object(uuid.New(), "CN=Sites,CN=Configuration,DC=example,DC=com", 20, map[string][]string{"cn": {"Sites"}})
+	config.NamingContext = "CN=Configuration,DC=example,DC=com"
+	f.apply(true, config)
+
+	var contexts []api.NamingContext
+	f.get("/api/naming-contexts", &contexts)
+	if len(contexts) != 2 || contexts[0].Objects != 1 || contexts[1].Objects != 1 {
+		t.Errorf("naming contexts: %+v", contexts)
+	}
+	f.get("/api/objects?naming_context="+url.QueryEscape(config.NamingContext), &list)
+	if list.Total != 1 || list.Objects[0].DN != config.DN {
+		t.Errorf("filter by naming context: %+v", list)
+	}
+	f.get("/api/objects", &list)
+	if list.Total != 2 {
+		t.Errorf("without a filter: %d objects, want 2", list.Total)
+	}
+
 	if code := f.get("/api/objects/"+uuid.New().String(), nil); code != http.StatusNotFound {
 		t.Errorf("unknown object: status %d, want 404", code)
 	}
@@ -326,5 +356,137 @@ func TestAPI_Health(t *testing.T) {
 	f.get("/api/health", &health)
 	if health.Status != "stale" {
 		t.Errorf("after ten silent minutes: status %q, want stale", health.Status)
+	}
+}
+
+func TestAPI_DeletedObjects(t *testing.T) {
+	f := newAPIFixture(t)
+	alice, bob := uuid.New(), uuid.New()
+	aliceDN := "CN=alice,DC=example,DC=com"
+	f.apply(true, object(alice, aliceDN, 10, map[string][]string{"cn": {"alice"}}))
+	f.apply(true, object(bob, "CN=bob,DC=example,DC=com", 11, map[string][]string{"cn": {"bob"}}))
+
+	// alice's tombstone is seen by the poll; bob is found missing.
+	tombstone := object(alice, `CN=alice\0ADEL:x,CN=Deleted Objects,DC=example,DC=com`, 12,
+		map[string][]string{"cn": {"alice"}, "isDeleted": {"TRUE"}})
+	tombstone.IsDeleted = true
+	tombstone.ObjectType = "deletedObject"
+	f.apply(false, tombstone)
+	if _, err := f.store.MarkMissingDeleted(context.Background(),
+		map[string]poller.Present{"DC=example,DC=com": {GUIDs: []uuid.UUID{uuid.New()}}}, time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deleted objects stay in the list, under the name they had.
+	var list api.ObjectList
+	f.get("/api/objects", &list)
+	if list.Total != 2 {
+		t.Fatalf("list has %d objects, want both deleted objects", list.Total)
+	}
+	for _, obj := range list.Objects {
+		if obj.DeletedAt == "" {
+			t.Errorf("%s is not shown as deleted", obj.DN)
+		}
+		if obj.ID == alice.String() && (obj.DN != aliceDN || obj.Type == "deletedObject") {
+			t.Errorf("alice lost her name or type: %+v", obj)
+		}
+	}
+	f.get("/api/objects?deleted=exclude", &list)
+	if list.Total != 0 {
+		t.Errorf("deleted=exclude lists %d objects, want none", list.Total)
+	}
+
+	var feed api.Feed
+	f.get("/api/changes?change_type=deleted", &feed)
+	if len(feed.Items) != 2 {
+		t.Fatalf("feed has %d deletions, want 2", len(feed.Items))
+	}
+	for _, item := range feed.Items {
+		if !item.ObjectDeleted {
+			t.Errorf("%s: object_deleted is false", item.DN)
+		}
+	}
+	// Deletions are part of the default feed.
+	f.get("/api/changes", &feed)
+	if len(feed.Items) != 2 {
+		t.Errorf("default feed has %d items, want the 2 deletions", len(feed.Items))
+	}
+}
+
+func TestAPI_TimelineFilterSummaryAndNumbers(t *testing.T) {
+	f := newAPIFixture(t)
+	id := uuid.New()
+	dn := "CN=alice,DC=example,DC=com"
+	f.apply(false, object(id, dn, 10, map[string][]string{"cn": {"alice"}}))
+	f.apply(false, object(id, dn, 11, map[string][]string{"cn": {"alice"}, "description": {"one"}}))
+	f.apply(false, object(id, dn, 12, map[string][]string{"cn": {"alice"}, "description": {"one"}, "member": {"CN=x,DC=example,DC=com"}}))
+	f.apply(false, object(id, dn, 13, map[string][]string{"cn": {"alice"}, "description": {"two"}, "member": {"CN=x,DC=example,DC=com"}}))
+
+	var timeline api.Timeline
+	f.get("/api/objects/"+id.String()+"/timeline", &timeline)
+	if timeline.Total != 4 || timeline.Versions[0].Number != 4 || timeline.Versions[3].Number != 1 {
+		t.Fatalf("unfiltered: total %d, numbers %d..%d, want 4 and 4..1",
+			timeline.Total, timeline.Versions[0].Number, timeline.Versions[3].Number)
+	}
+
+	// Only the versions that changed description, keeping their real numbers.
+	f.get("/api/objects/"+id.String()+"/timeline?attribute=DESCRIPTION", &timeline)
+	if timeline.Total != 2 || len(timeline.Versions) != 2 {
+		t.Fatalf("filtered: total %d with %d versions, want 2", timeline.Total, len(timeline.Versions))
+	}
+	if timeline.Versions[0].Number != 4 || timeline.Versions[1].Number != 2 {
+		t.Errorf("filtered numbers %d, %d, want 4, 2", timeline.Versions[0].Number, timeline.Versions[1].Number)
+	}
+
+	var obj api.ADObject
+	f.get("/api/objects/"+id.String(), &obj)
+	if obj.Summary == nil {
+		t.Fatal("a single object should come with a summary")
+	}
+	if obj.Summary.Versions != 4 || obj.Summary.FirstSeenAt == "" || obj.Summary.LastChangedAt == "" {
+		t.Errorf("summary = %+v", obj.Summary)
+	}
+	if !slices.Equal(obj.Summary.ChangedAttributes, []string{"description", "member"}) {
+		t.Errorf("changed attributes %v, want [description member]", obj.Summary.ChangedAttributes)
+	}
+}
+
+// What is typed into a search box is looked for as written.
+func TestAPI_SearchIsLiteral(t *testing.T) {
+	f := newAPIFixture(t)
+	f.apply(true, object(uuid.New(), "CN=alice,DC=example,DC=com", 10, map[string][]string{"cn": {"alice"}}))
+	f.apply(true, object(uuid.New(), "CN=50%_off,DC=example,DC=com", 11, map[string][]string{"cn": {"50%_off"}}))
+
+	var list api.ObjectList
+	for search, want := range map[string]int64{"%": 1, "_": 1, "%25_": 1, "a_ice": 0, "ALICE": 1} {
+		if search == "%" {
+			search = "%25"
+		}
+		f.get("/api/objects?search="+search, &list)
+		if list.Total != want {
+			t.Errorf("search %q found %d objects, want %d", search, list.Total, want)
+		}
+	}
+	var feed api.Feed
+	f.get("/api/changes?change_type=baseline&search=%25", &feed)
+	if len(feed.Items) != 1 {
+		t.Errorf("feed search for %% found %d items, want 1", len(feed.Items))
+	}
+}
+
+func TestAPI_Failures(t *testing.T) {
+	f := newAPIFixture(t)
+	var failures []api.PollFailure
+	if code := f.get("/api/failures", &failures); code != http.StatusOK || len(failures) != 0 {
+		t.Fatalf("no failures yet: status %d, %d listed", code, len(failures))
+	}
+	if _, err := f.store.Pool.Exec(context.Background(),
+		`INSERT INTO PollFailures (domain_id, distinguishedName, usn_changed, error)
+		 VALUES ($1, 'CN=broken,DC=example,DC=com', 7, 'could not parse')`, f.store.DomainID); err != nil {
+		t.Fatal(err)
+	}
+	f.get("/api/failures", &failures)
+	if len(failures) != 1 || failures[0].DN != "CN=broken,DC=example,DC=com" || failures[0].Error != "could not parse" || failures[0].OccurredAt == "" {
+		t.Errorf("failures = %+v", failures)
 	}
 }

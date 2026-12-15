@@ -23,7 +23,7 @@ func TestGeneratedTypesAreUpToDate(t *testing.T) {
 func TestGenerate(t *testing.T) {
 	out := Generate()
 	for _, want := range []string{
-		"export type ChangeType = 'baseline' | 'created' | 'modified' | 'moved';",
+		"export type ChangeType = 'baseline' | 'created' | 'modified' | 'moved' | 'deleted' | 'restored';",
 		"export interface ADObject {",
 		"  naming_context: string;",
 		"  deleted_at?: string;",     // omitempty is optional

@@ -1,14 +1,14 @@
 -- name: GetObjectState :one
-SELECT distinguishedName, last_processed_usn, current_version_id
+SELECT distinguishedName, object_type, last_processed_usn, current_version_id, deleted_at
 FROM Objects
 WHERE object_id = $1
 FOR UPDATE;
 
 -- name: InsertObject :exec
-INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id)
+INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id, deleted_at)
 VALUES (
     sqlc.arg(object_id), sqlc.arg(object_type), sqlc.arg(distinguished_name),
-    sqlc.arg(naming_context), sqlc.arg(domain_id)
+    sqlc.arg(naming_context), sqlc.arg(domain_id), sqlc.narg(deleted_at)
 );
 
 -- name: UpdateObjectVersion :exec
@@ -17,6 +17,7 @@ SET object_type = sqlc.arg(object_type),
     distinguishedName = sqlc.arg(distinguished_name),
     last_processed_usn = sqlc.arg(last_processed_usn),
     current_version_id = sqlc.arg(current_version_id),
+    deleted_at = sqlc.narg(deleted_at),
     updated_at = now()
 WHERE object_id = sqlc.arg(object_id);
 

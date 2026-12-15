@@ -1,63 +1,50 @@
 <script lang="ts">
-    import { onMount, onDestroy } from 'svelte';
-    import { fetchHealth } from './api';
-    import type { Health } from './types';
+    import { onMount } from 'svelte';
+    import { healthMonitor } from './health.svelte';
     import { formatFullDate } from './utils';
+    import { links } from './router.svelte';
 
-    const REFRESH_MS = 30_000;
+    onMount(() => healthMonitor.watch());
 
-    let health: Health | null = $state(null);
-    let unreachable = $state(false);
-    let timer: ReturnType<typeof setInterval> | undefined;
-
-    async function refresh() {
-        try {
-            health = await fetchHealth();
-            unreachable = false;
-        } catch {
-            unreachable = true;
+    // Only problems are shown here. The top bar shows the normal status.
+    let problem: { text: string; serious: boolean } | null = $derived.by(() => {
+        const health = healthMonitor.health;
+        if (healthMonitor.unreachable) {
+            return { text: 'The adSpy server cannot be reached. What you see may be out of date.', serious: true };
         }
-    }
-
-    onMount(() => {
-        refresh();
-        timer = setInterval(refresh, REFRESH_MS);
-    });
-
-    onDestroy(() => {
-        if (timer) clearInterval(timer);
-    });
-
-    let message = $derived.by(() => {
-        if (unreachable) {
-            return 'The adSpy server cannot be reached. What you see may be out of date.';
-        }
-        if (!health) return '';
+        if (!health) return null;
         if (health.status === 'unknown') {
-            return 'The poller has not run yet, so there is nothing to show. Start the poller to begin recording changes.';
+            return {
+                text: 'The poller has not run yet, so there is nothing to show. Start the poller to begin recording changes.',
+                serious: false,
+            };
         }
         if (health.status === 'stale') {
             const last = health.last_poll_at ? formatFullDate(health.last_poll_at) : 'unknown';
-            return `The poller last reached ${health.domain_controller} at ${last}. Changes made since then are not shown.`;
+            return {
+                text: `The poller last reached ${health.domain_controller} at ${last}. Changes made since then are not shown.`,
+                serious: true,
+            };
         }
         if (health.recent_failures > 0) {
             const n = health.recent_failures;
-            return `${n} object${n === 1 ? '' : 's'} could not be processed in the last 24 hours. See the PollFailures table for details.`;
+            return { text: `${n} object${n === 1 ? '' : 's'} could not be recorded in the last 24 hours.`, serious: false };
         }
-        return '';
+        return null;
     });
 </script>
 
-{#if message}
-    <div class="health-banner" role="status">{message}</div>
+{#if problem}
+    <div class="notice {problem.serious ? 'bad' : 'warn'}" role="status">
+        {problem.text}
+        {#if healthMonitor.health?.status === 'ok' && (healthMonitor.health?.recent_failures ?? 0) > 0}
+            <a href={links.failures()}>See which</a>
+        {/if}
+    </div>
 {/if}
 
 <style>
-    .health-banner {
-        padding: 0.6rem 1.25rem;
-        background: var(--diff-remove-bg);
-        border-bottom: 1px solid var(--diff-remove);
-        color: var(--text-primary);
-        font-size: 0.85rem;
+    .notice {
+        margin-bottom: 20px;
     }
 </style>

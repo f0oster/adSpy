@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"f0oster/adspy/snapshot"
 
@@ -333,5 +334,52 @@ func TestIdentity_MatchesIgnoresHostnameCase(t *testing.T) {
 	b := Identity{DCFQDN: "dc01.example.com", InvocationID: id}
 	if !a.Matches(b) {
 		t.Error("identities differing only in hostname case should match")
+	}
+}
+
+func TestSweepIfDue(t *testing.T) {
+	runs := 0
+	var fail error
+	p := &Poller{
+		SweepInterval: time.Hour,
+		Sweep: func(context.Context) error {
+			runs++
+			return fail
+		},
+	}
+	ctx := context.Background()
+
+	p.sweepIfDue(ctx)
+	p.sweepIfDue(ctx)
+	if runs != 1 {
+		t.Fatalf("sweep ran %d times, want once per interval", runs)
+	}
+
+	// A failed sweep is not retried with the very next cycle, but well
+	// before a whole interval has passed.
+	p.nextSweep = time.Time{}
+	fail = errors.New("connection lost")
+	p.sweepIfDue(ctx)
+	p.sweepIfDue(ctx)
+	if runs != 2 {
+		t.Fatalf("sweep ran %d times, want 2: a failure must not be retried at once", runs)
+	}
+	if wait := time.Until(p.nextSweep); wait <= 0 || wait > sweepRetryDelay {
+		t.Errorf("retry is due in %s, want within %s", wait, sweepRetryDelay)
+	}
+
+	fail = nil
+	p.nextSweep = time.Now().Add(-time.Second)
+	p.sweepIfDue(ctx)
+	if runs != 3 {
+		t.Fatalf("sweep ran %d times, want 3: it runs again once the retry is due", runs)
+	}
+
+	// Turned off.
+	p.SweepInterval = 0
+	p.nextSweep = time.Time{}
+	p.sweepIfDue(ctx)
+	if runs != 3 {
+		t.Error("sweep ran although the interval is zero")
 	}
 }

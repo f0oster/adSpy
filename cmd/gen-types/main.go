@@ -24,8 +24,8 @@ const OutputPath = "web/frontend/src/lib/api-types.gen.ts"
 // unions are string types the Go structs can only express as string. A field
 // refers to one with a `ts` struct tag.
 var unions = []struct{ name, definition string }{
-	{"ChangeType", "'baseline' | 'created' | 'modified' | 'moved'"},
-	{"ACEStatusType", "'added' | 'removed' | 'moved' | 'unchanged'"},
+	{"ChangeType", "'baseline' | 'created' | 'modified' | 'moved' | 'deleted' | 'restored'"},
+	{"ACEStatusType", "'added' | 'removed' | 'modified' | 'moved' | 'shifted' | 'unchanged'"},
 }
 
 // roots are the types the API sends or receives. Types they refer to are
@@ -39,9 +39,13 @@ var roots = []any{
 	api.VersionDetail{},
 	api.Feed{},
 	api.Health{},
+	api.NamingContext{},
+	api.PollFailure{},
 	api.SDDiffRequest{},
+	api.SDViewRequest{},
 	api.Error{},
 	sddiff.SDDiff{},
+	sddiff.SDView{},
 }
 
 func main() {

@@ -92,6 +92,20 @@ func objectResponse(id pgtype.UUID, objectType, dn, namingContext string, update
 	}
 }
 
+// nonNil returns an empty slice in place of nil, so that it is sent as [].
+// likePattern escapes what the user typed so that it is searched for as
+// written: % and _ would otherwise match anything.
+func likePattern(search string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search)
+}
+
+func nonNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
 // stringValues decodes a JSONB array of strings. SQL NULL gives nil.
 func stringValues(raw []byte) ([]string, error) {
 	if raw == nil {
@@ -111,16 +125,21 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
 	typeFilter := q.Get("type")
-	dnSearch := q.Get("search")
+	dnSearch := likePattern(q.Get("search"))
+	namingContext := q.Get("naming_context")
+	// Deleted objects are listed unless deleted=exclude is given.
+	includeDeleted := q.Get("deleted") != "exclude"
 	limit, offset := pageParams(r, 50, 100)
 
 	queries := sqlcgen.New(s.db.Pool())
 
 	rows, err := queries.ListObjectsForWeb(ctx, sqlcgen.ListObjectsForWebParams{
-		ObjectType: typeFilter,
-		Search:     dnSearch,
-		RowLimit:   int32(limit),
-		RowOffset:  int32(offset),
+		ObjectType:     typeFilter,
+		Search:         dnSearch,
+		NamingContext:  namingContext,
+		IncludeDeleted: includeDeleted,
+		RowLimit:       int32(limit),
+		RowOffset:      int32(offset),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to list objects")
@@ -128,8 +147,10 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 	}
 
 	total, err := queries.CountObjectsForWeb(ctx, sqlcgen.CountObjectsForWebParams{
-		ObjectType: typeFilter,
-		Search:     dnSearch,
+		ObjectType:     typeFilter,
+		Search:         dnSearch,
+		NamingContext:  namingContext,
+		IncludeDeleted: includeDeleted,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to count objects")
@@ -162,8 +183,45 @@ func (s *Server) handleGetObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, objectResponse(
-		row.ObjectID, row.ObjectType, row.Distinguishedname, row.NamingContext, row.UpdatedAt, row.DeletedAt))
+	object := objectResponse(
+		row.ObjectID, row.ObjectType, row.Distinguishedname, row.NamingContext, row.UpdatedAt, row.DeletedAt)
+	summary, err := sqlcgen.New(s.db.Pool()).GetObjectSummary(r.Context(), objectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to summarise object")
+		return
+	}
+	object.Summary = &api.ObjectSummary{
+		Versions:          summary.Versions,
+		FirstSeenAt:       formatTimestamp(summary.FirstSeenAt),
+		LastChangedAt:     formatTimestamp(summary.LastChangedAt),
+		ChangedAttributes: nonNil(summary.ChangedAttributes),
+	}
+	writeJSON(w, http.StatusOK, object)
+}
+
+// handleListFailures returns the objects the poller most recently failed to
+// record.
+func (s *Server) handleListFailures(w http.ResponseWriter, r *http.Request) {
+	rows, err := sqlcgen.New(s.db.Pool()).ListRecentPollFailures(r.Context(), 200)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to list failures")
+		return
+	}
+	failures := make([]api.PollFailure, 0, len(rows))
+	for _, row := range rows {
+		failure := api.PollFailure{
+			ID:         row.FailureID,
+			DN:         row.Distinguishedname,
+			USNChanged: row.UsnChanged.Int64,
+			Error:      row.Error,
+			OccurredAt: formatTimestamp(row.OccurredAt),
+		}
+		if row.ObjectID.Valid {
+			failure.ObjectID = formatUUID(row.ObjectID)
+		}
+		failures = append(failures, failure)
+	}
+	writeJSON(w, http.StatusOK, failures)
 }
 
 // handleGetObjectByDN finds an object by its distinguished name, so that a
@@ -200,8 +258,10 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 	limit, offset := pageParams(r, 50, 200)
 
 	queries := sqlcgen.New(s.db.Pool())
+	attribute := r.URL.Query().Get("attribute")
 	rows, err := queries.GetObjectTimeline(ctx, sqlcgen.GetObjectTimelineParams{
 		ObjectID:  objectID,
+		Attribute: attribute,
 		RowLimit:  int32(limit),
 		RowOffset: int32(offset),
 	})
@@ -209,7 +269,7 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "Failed to get timeline")
 		return
 	}
-	total, err := queries.CountObjectVersions(ctx, objectID)
+	total, err := queries.CountObjectTimeline(ctx, sqlcgen.CountObjectTimelineParams{ObjectID: objectID, Attribute: attribute})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to count versions")
 		return
@@ -219,11 +279,13 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 	for _, row := range rows {
 		version := api.Version{
 			VersionID:   row.VersionID,
+			Number:      row.Number,
 			USNChanged:  row.UsnChanged,
 			ChangeType:  row.ChangeType,
 			ObservedAt:  formatTimestamp(row.ObservedAt),
 			WhenChanged: formatTimestamp(row.WhenChanged),
 			ModifiedBy:  row.ModifiedBy.String,
+			Attributes:  nonNil(row.Attributes),
 		}
 		if row.GapStartedAt.Valid {
 			version.Gap = &api.PollGap{
@@ -297,6 +359,7 @@ func (s *Server) handleGetVersion(w http.ResponseWriter, r *http.Request) {
 			ObservedAt:  formatTimestamp(row.ObservedAt),
 			WhenChanged: formatTimestamp(row.WhenChanged),
 			ModifiedBy:  row.ModifiedBy.String,
+			Attributes:  []string{},
 		},
 		Object: objectResponse(
 			row.ObjectID, row.ObjectType, row.Distinguishedname, row.NamingContext, row.UpdatedAt, row.DeletedAt),
@@ -356,9 +419,9 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 
 	changeType := q.Get("change_type")
 	switch changeType {
-	case "", "baseline", "created", "modified", "moved":
+	case "", "baseline", "created", "modified", "moved", "deleted", "restored":
 	default:
-		writeError(w, http.StatusBadRequest, "change_type must be baseline, created, modified or moved")
+		writeError(w, http.StatusBadRequest, "change_type must be baseline, created, modified, moved, deleted or restored")
 		return
 	}
 	since, err := timeParam(r, "since")
@@ -377,6 +440,7 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 		ObjectType: q.Get("type"),
 		ChangeType: changeType,
 		Attribute:  q.Get("attribute"),
+		Search:     likePattern(q.Get("search")),
 		Since:      since,
 		Until:      until,
 		RowLimit:   int32(limit + 1),
@@ -398,15 +462,16 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 			attributes = []string{}
 		}
 		feed.Items = append(feed.Items, api.FeedItem{
-			VersionID:   row.VersionID,
-			ObjectID:    formatUUID(row.ObjectID),
-			DN:          row.Distinguishedname,
-			ObjectType:  row.ObjectType,
-			ChangeType:  row.ChangeType,
-			USNChanged:  row.UsnChanged,
-			ObservedAt:  formatTimestamp(row.ObservedAt),
-			WhenChanged: formatTimestamp(row.WhenChanged),
-			Attributes:  attributes,
+			VersionID:     row.VersionID,
+			ObjectID:      formatUUID(row.ObjectID),
+			DN:            row.Distinguishedname,
+			ObjectType:    row.ObjectType,
+			ObjectDeleted: row.DeletedAt.Valid,
+			ChangeType:    row.ChangeType,
+			USNChanged:    row.UsnChanged,
+			ObservedAt:    formatTimestamp(row.ObservedAt),
+			WhenChanged:   formatTimestamp(row.WhenChanged),
+			Attributes:    attributes,
 		})
 	}
 
@@ -452,6 +517,42 @@ func (s *Server) handleSDDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, diff)
+}
+
+// handleListNamingContexts lists the directory partitions with recorded
+// objects, for the object list's partition filter.
+func (s *Server) handleListNamingContexts(w http.ResponseWriter, r *http.Request) {
+	rows, err := sqlcgen.New(s.db.Pool()).ListNamingContexts(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to list naming contexts")
+		return
+	}
+	contexts := make([]api.NamingContext, 0, len(rows))
+	for _, row := range rows {
+		contexts = append(contexts, api.NamingContext{DN: row.NamingContext, Objects: row.Objects})
+	}
+	writeJSON(w, http.StatusOK, contexts)
+}
+
+// handleSDView describes a single security descriptor: its owner, group and
+// access control entries.
+func (s *Server) handleSDView(w http.ResponseWriter, r *http.Request) {
+	var req api.SDViewRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(req.Value)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid base64 for value: "+err.Error())
+		return
+	}
+	view, err := sddiff.Describe(raw, s.resolver)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Failed to read security descriptor: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) handleGetObjectTypes(w http.ResponseWriter, r *http.Request) {

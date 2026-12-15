@@ -81,6 +81,7 @@ These settings are optional and shown with their defaults:
 | `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when it changes. |
 | `POLL_DNS_ZONES` | `false` | Also poll the DNS application partitions. DNS records change often, so this is off by default. |
 | `ATTRIBUTE_EXCLUDE` | empty | Comma-separated attributes to leave out of snapshots and diffs, for example `lastLogonTimestamp,logonCount`. |
+| `DELETION_SWEEP_INTERVAL` | `15m` | How often to list the directory and look for objects that are gone. `0` turns it off. See [Deleted objects](#deleted-objects). |
 | `RETENTION_DAYS` | `0` | Delete versions older than this many days. `0` keeps everything. The latest version of each object is always kept. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `STALE_AFTER` | `2m` | Web UI only. How long without a poll before the UI warns that the data may be out of date. |
@@ -88,10 +89,25 @@ These settings are optional and shown with their defaults:
 ### What gets recorded
 
 - The poller follows one domain controller. It stores the last USN it processed together with the data, so it can be stopped and restarted without missing changes. If you point it at a different domain controller, or the domain controller is restored from a backup, it runs a full sync again.
-- Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the timeline.
+- Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the object's history.
 - The first sync records every object as a `baseline` version. Objects first seen afterwards are `created`. Later versions are `modified`, or `moved` when the distinguished name changed.
-- Deleted objects are not yet marked as deleted. A deletion shows up as a `modified` version of the tombstone.
+- A deleted object stays in adSpy with its history, marked as deleted. See [Deleted objects](#deleted-objects).
 - An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest.
+
+### Deleted objects
+
+adSpy notices a deletion in one of two ways:
+
+- **From the tombstone.** When the service account can read the Deleted Objects container (see [Service Account Permissions](#service-account-permissions)), the poll sees the object's tombstone and records a `deleted` version with the time it happened. This is the way to run adSpy.
+- **By checking what is still there.** As a fallback, every `DELETION_SWEEP_INTERVAL` the poller lists the GUID of every object and marks the ones it knows but can no longer find. This catches objects whose tombstone was never seen, for example because `LDAP_BASEDN` is an OU and the tombstone sits outside it. The deletion time is then only known to within the interval, and an object moved out of `LDAP_BASEDN` looks the same as a deleted one.
+
+A restored object is recorded as `restored`.
+
+The poller logs a warning at startup when the service account cannot read the Deleted Objects container. To see exactly what the account can and cannot see, run the poller with `-check-deleted`. It only reads from the directory, prints a report and exits:
+
+```bash
+docker compose -f docker/docker-compose.yml run --rm --no-deps poller -check-deleted
+```
 
 ### Health
 

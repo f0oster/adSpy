@@ -14,15 +14,22 @@ type Querier interface {
 	// USNs are local to a domain controller, so they are cleared when the poller
 	// starts following a different one.
 	ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) error
+	// How many versions GetObjectTimeline has to page through.
+	CountObjectTimeline(ctx context.Context, arg CountObjectTimelineParams) (int64, error)
 	CountObjectVersions(ctx context.Context, objectID pgtype.UUID) (int64, error)
 	CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error)
 	GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) (GetDomainSyncStateRow, error)
 	GetObjectByDN(ctx context.Context, dn string) (GetObjectByDNRow, error)
 	GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetObjectByIDRow, error)
 	GetObjectState(ctx context.Context, objectID pgtype.UUID) (GetObjectStateRow, error)
+	// When an object was first and last recorded, how many versions it has, and
+	// which attributes have ever changed on it.
+	GetObjectSummary(ctx context.Context, objectID pgtype.UUID) (GetObjectSummaryRow, error)
 	// One page of an object's versions, newest first, without the snapshots.
 	// gap_started_at and gap_ended_at are set when the version was recorded
 	// while catching up after a period without polling.
+	// number is the version's place in the object's history, counting from 1.
+	// With attribute set, only versions that changed that attribute are returned.
 	GetObjectTimeline(ctx context.Context, arg GetObjectTimelineParams) ([]GetObjectTimelineRow, error)
 	GetObjectTypes(ctx context.Context) ([]string, error)
 	// The most recently polled domain, with the number of objects that failed
@@ -41,11 +48,16 @@ type Querier interface {
 	InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error)
 	// Names of the attributes that have at least one recorded change.
 	ListChangedAttributes(ctx context.Context) ([]string, error)
+	// The directory partitions that have recorded objects, largest first.
+	ListNamingContexts(ctx context.Context) ([]ListNamingContextsRow, error)
+	// Most recently changed first. The UI says so.
 	ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error)
 	// The change feed: versions across all objects, newest first. Baseline
 	// versions are left out unless they are asked for, because the first sync
 	// records one for every object in the directory.
 	ListRecentChanges(ctx context.Context, arg ListRecentChangesParams) ([]ListRecentChangesRow, error)
+	// Objects the poller could not record, newest first.
+	ListRecentPollFailures(ctx context.Context, rowLimit int32) ([]ListRecentPollFailuresRow, error)
 	ListSingleValuedAttributes(ctx context.Context) ([]string, error)
 	PrunePollFailures(ctx context.Context, arg PrunePollFailuresParams) (int64, error)
 	PrunePollGaps(ctx context.Context, arg PrunePollGapsParams) (int64, error)

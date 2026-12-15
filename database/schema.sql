@@ -29,6 +29,8 @@ CREATE TABLE Objects (
     domain_id UUID NOT NULL REFERENCES Domains(domain_id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Set while the object is deleted. object_type and distinguishedName then
+    -- keep what the object was called before it was deleted.
     deleted_at TIMESTAMPTZ
 );
 
@@ -40,7 +42,7 @@ CREATE TABLE ObjectVersions (
     usn_changed BIGINT NOT NULL,
     dc_invocation_id UUID,
     change_type VARCHAR(16) NOT NULL
-        CHECK (change_type IN ('baseline', 'created', 'modified', 'moved')),
+        CHECK (change_type IN ('baseline', 'created', 'modified', 'moved', 'deleted', 'restored')),
     -- When the poller saw this state.
     observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     -- The object's whenChanged attribute, as reported by the domain controller.

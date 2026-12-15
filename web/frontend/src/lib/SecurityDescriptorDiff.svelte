@@ -1,7 +1,10 @@
 <script lang="ts">
     import { fetchSDDiff } from './api';
     import { getErrorMessage } from './utils';
-    import type { SDDiffResponse, SIDInfo, ACEState, ChangeCounts, ACEStatusType } from './types';
+    import { formatSID, friendlyRights, formatControlFlags } from './sdformat';
+    import AceCard from './AceCard.svelte';
+    import AceTable from './AceTable.svelte';
+    import type { SDDiffResponse } from './types';
 
     interface Props {
         oldValue?: string;
@@ -10,10 +13,20 @@
 
     let { oldValue = '', newValue = '' }: Props = $props();
 
-    let diff: SDDiffResponse | null = $state(null);
+    type Tab = 'changes' | 'before' | 'after';
+    const tabOrder: Tab[] = ['changes', 'before', 'after'];
+    const tabNames: Record<Tab, string> = { changes: 'Changes', before: 'Before', after: 'After' };
+    // Unique ids, in case two descriptors are on the page.
+    const uid = `sd-${Math.random().toString(36).slice(2, 8)}`;
+
+    // Many entries can change at once, for example when inheritance is switched.
+    const SHOWN = 6;
+
+    let diff = $state<SDDiffResponse | null>(null);
     let loading = $state(true);
     let error: string | null = $state(null);
-    let activeTab: 'before' | 'after' = $state('after');
+    let tab: Tab = $state('changes');
+    let showAll = $state({ added: false, removed: false, modified: false });
 
     $effect(() => {
         loadDiff(oldValue, newValue);
@@ -25,7 +38,6 @@
             loading = false;
             return;
         }
-
         loading = true;
         error = null;
         try {
@@ -38,472 +50,279 @@
         }
     }
 
-    function formatSID(sidInfo: SIDInfo | null | undefined): string {
-        if (!sidInfo) return '(none)';
-        return sidInfo.resolved_name || sidInfo.raw || '(unknown)';
-    }
+    let entries = $derived(diff?.dacl_diff?.ace_diffs ?? []);
+    let added = $derived(entries.filter((e) => e.type === 'added'));
+    let removed = $derived(entries.filter((e) => e.type === 'removed'));
+    let modified = $derived(entries.filter((e) => e.type === 'modified' || e.type === 'modified_reordered'));
+    let reordered = $derived(entries.filter((e) => e.type === 'reordered'));
+    // Same place in the order; only the position number is different.
+    let shifted = $derived(entries.filter((e) => e.type === 'shifted'));
 
-    function formatRights(maskFlags: string[] | undefined): string {
-        if (!maskFlags || maskFlags.length === 0) return '-';
-        return maskFlags.map(f => f.replace('RIGHT_', '').replace('DS_', '')).join(', ');
-    }
+    let descriptorChanged = $derived(
+        Boolean(diff && (diff.owner_changed || diff.group_changed || diff.control_flags_changed))
+    );
+    let entryChanges = $derived(added.length + removed.length + modified.length + reordered.length);
 
-    function formatAceType(typeName: string | undefined): string {
-        if (!typeName) return '-';
-        return typeName
-            .replace(/^ACCESS_|_ACE$/g, '')
-            .replace('SYSTEM_', 'SYS_')
-            .replace('DENIED', 'DENY');
+    function onTabKey(event: KeyboardEvent, index: number) {
+        let next: number;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabOrder.length;
+        else if (event.key === 'ArrowLeft') next = (index + tabOrder.length - 1) % tabOrder.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabOrder.length - 1;
+        else return;
+        event.preventDefault();
+        tab = tabOrder[next];
+        document.getElementById(`${uid}-tab-${tab}`)?.focus();
     }
-
-    function formatControlFlags(flags: number | undefined): string {
-        if (flags === undefined) return '(none)';
-        const flagNames: [number, string][] = [
-            [0x0004, 'PRESENT'],
-            [0x0008, 'DEFAULTED'],
-            [0x0100, 'TRUSTED'],
-            [0x0400, 'AUTO_INHERIT_REQ'],
-            [0x1000, 'AUTO_INHERITED'],
-            [0x4000, 'PROTECTED'],
-        ];
-        const matched = flagNames
-            .filter(([bit]) => (flags & bit) !== 0)
-            .map(([, name]) => name);
-        // TODO: Validate control flags are being parsed correctly
-        const hex = '0x' + flags.toString(16).padStart(4, '0');
-        return matched.length > 0 ? `${matched.join(', ')} [${hex}]` : `[${hex}]`;
-    }
-
-    function getStatusClass(status: ACEStatusType): string {
-        return `status-${status}`;
-    }
-
-    function countChanges(aces: ACEState[] | undefined): ChangeCounts {
-        if (!aces) return { added: 0, removed: 0, moved: 0, unchanged: 0 };
-        return aces.reduce<ChangeCounts>((acc, a) => {
-            acc[a.status]++;
-            return acc;
-        }, { added: 0, removed: 0, moved: 0, unchanged: 0 });
-    }
-
-    let oldCounts = $derived.by(() => {
-        const aces = diff?.dacl_diff?.old_aces;
-        return aces ? countChanges(aces) : null;
-    });
-    let newCounts = $derived.by(() => {
-        const aces = diff?.dacl_diff?.new_aces;
-        return aces ? countChanges(aces) : null;
-    });
 </script>
 
-{#snippet aceTable(aces: ACEState[], view: 'before' | 'after')}
-    <table class="ace-table">
-        <thead>
-            <tr>
-                <th class="col-pos">#</th>
-                <th class="col-status"></th>
-                <th class="col-type">Type</th>
-                <th class="col-principal">Principal</th>
-                <th class="col-rights">Rights</th>
-                <th class="col-guid">Object GUID</th>
-            </tr>
-        </thead>
-        <tbody>
-            {#each aces as aceState}
-                <tr class={getStatusClass(aceState.status)}>
-                    <td class="col-pos">{aceState.position}</td>
-                    <td class="col-status">
-                        {#if view === 'before'}
-                            {#if aceState.status === 'removed'}
-                                <span class="status-icon removed" title="Removed">−</span>
-                            {:else if aceState.status === 'moved'}
-                                <span class="status-icon moved" title="Moved to position {aceState.moved_to}">→{aceState.moved_to}</span>
-                            {:else}
-                                <span class="status-icon unchanged">&nbsp;</span>
-                            {/if}
-                        {:else}
-                            {#if aceState.status === 'added'}
-                                <span class="status-icon added" title="Added">+</span>
-                            {:else if aceState.status === 'moved'}
-                                <span class="status-icon moved" title="Moved from position {aceState.moved_from}">{aceState.moved_from}→</span>
-                            {:else}
-                                <span class="status-icon unchanged">&nbsp;</span>
-                            {/if}
-                        {/if}
-                    </td>
-                    <td class="col-type" title={aceState.ace?.type_name}>{formatAceType(aceState.ace?.type_name)}</td>
-                    <td class="col-principal" title={aceState.ace?.sid?.raw}>{formatSID(aceState.ace?.sid)}</td>
-                    <td class="col-rights" title={aceState.ace?.mask_flags?.join(', ')}>{formatRights(aceState.ace?.mask_flags)}</td>
-                    <td class="col-guid" title={aceState.ace?.object_type_guid}>{aceState.ace?.object_type_guid || '-'}</td>
-                </tr>
+{#snippet cards(kind: 'added' | 'removed' | 'modified', list: typeof entries)}
+    {#if list.length > 0}
+        <div class="group">
+            <div class="section-label">
+                <span class="label">
+                    {kind === 'added' ? 'Added' : kind === 'removed' ? 'Removed' : 'Modified'}
+                    access {list.length === 1 ? 'entry' : 'entries'} · {list.length}
+                </span>
+            </div>
+            {#each showAll[kind] ? list : list.slice(0, SHOWN) as entry}
+                {@const ace = kind === 'removed' ? entry.old_ace : entry.new_ace}
+                {#if ace}
+                    <AceCard
+                        {kind}
+                        {ace}
+                        before={kind === 'modified' ? entry.old_ace : undefined}
+                        oldPosition={entry.old_position}
+                        newPosition={entry.new_position}
+                        addedRights={entry.added_rights}
+                        removedRights={entry.removed_rights}
+                        unchangedRights={entry.unchanged_rights}
+                    />
+                {/if}
             {/each}
-        </tbody>
-    </table>
+            {#if list.length > SHOWN}
+                <button class="link-btn more" onclick={() => (showAll[kind] = !showAll[kind])}>
+                    {showAll[kind] ? 'Show fewer' : `Show all ${list.length}`}
+                </button>
+            {/if}
+        </div>
+    {/if}
 {/snippet}
 
-<div class="sd-diff">
+{#snippet positions(list: typeof entries)}
+    <div class="table-scroll positions">
+        <table>
+            <thead>
+                <tr><th scope="col">Was</th><th scope="col">Now</th><th scope="col">Principal</th><th scope="col">Rights</th><th scope="col">Applies to</th></tr>
+            </thead>
+            <tbody>
+                {#each list as entry}
+                    {@const ace = entry.new_ace ?? entry.old_ace}
+                    <tr>
+                        <td class="mono muted">#{entry.old_position}</td>
+                        <td class="mono">#{entry.new_position}</td>
+                        <td>{formatSID(ace?.sid)}</td>
+                        <td>{friendlyRights(ace?.mask_flags)}</td>
+                        <td>{ace?.object_type_guid || 'Whole object'}</td>
+                    </tr>
+                {/each}
+            </tbody>
+        </table>
+    </div>
+{/snippet}
+
+<section class="panel">
+    <div class="panel-head">
+        <div>
+            <h3>Security permissions</h3>
+            <p><code>nTSecurityDescriptor</code></p>
+        </div>
+        {#if diff?.has_changes}
+            <span class="tag">
+                {[
+                    entryChanges > 0 ? `${entryChanges} ${entryChanges === 1 ? 'entry' : 'entries'} changed` : '',
+                    descriptorChanged ? 'descriptor settings changed' : '',
+                ].filter(Boolean).join(', ') || 'changed'}
+            </span>
+        {/if}
+    </div>
+
     {#if loading}
-        <div class="status-msg">Loading...</div>
+        <div class="panel-body"><div class="empty">Reading the permissions...</div></div>
     {:else if error}
-        <div class="status-msg error">{error}</div>
+        <div class="panel-body"><div class="empty error">{error}</div></div>
     {:else if !diff}
-        <div class="status-msg">No security descriptor data</div>
+        <div class="panel-body"><div class="empty">No security descriptor was recorded.</div></div>
     {:else if !diff.has_changes}
-        <div class="status-msg">No changes</div>
+        <div class="panel-body">
+            <div class="empty">
+                <strong>No difference found</strong>
+                The stored value changed, but owner, group, flags and access entries read the same.
+            </div>
+        </div>
     {:else}
-        {#if diff.owner_changed || diff.group_changed || diff.control_flags_changed}
-            <div class="meta-changes">
+        <div class="metrics">
+            <div class="metric"><strong class:green={added.length > 0}>{added.length > 0 ? '+' : ''}{added.length}</strong><span>Added {added.length === 1 ? 'entry' : 'entries'}</span></div>
+            <div class="metric"><strong class:red={removed.length > 0}>{removed.length > 0 ? '−' : ''}{removed.length}</strong><span>Removed</span></div>
+            <div class="metric"><strong class:amber={modified.length > 0}>{modified.length}</strong><span>Modified</span></div>
+            <div class="metric"><strong class:blue={reordered.length > 0}>{reordered.length}</strong><span>Reordered</span></div>
+        </div>
+
+        {#if descriptorChanged}
+            <div class="panel-body descriptor">
+                <div class="label">Descriptor settings</div>
                 {#if diff.owner_changed}
-                    <span class="meta-item">
-                        <span class="label">Owner:</span>
-                        <span class="old">{formatSID(diff.old_owner)}</span>
-                        <span class="arrow">→</span>
-                        <span class="new">{formatSID(diff.new_owner)}</span>
-                    </span>
+                    <div class="diff-row">
+                        <div class="attr"><strong>Owner</strong></div>
+                        <div class="old" title={diff.old_owner?.raw}>{formatSID(diff.old_owner)}</div>
+                        <div class="arrow" aria-hidden="true">→</div>
+                        <div class="new" title={diff.new_owner?.raw}>{formatSID(diff.new_owner)}</div>
+                    </div>
                 {/if}
                 {#if diff.group_changed}
-                    <span class="meta-item">
-                        <span class="label">Group:</span>
-                        <span class="old">{formatSID(diff.old_group)}</span>
-                        <span class="arrow">→</span>
-                        <span class="new">{formatSID(diff.new_group)}</span>
-                    </span>
+                    <div class="diff-row">
+                        <div class="attr"><strong>Primary group</strong></div>
+                        <div class="old" title={diff.old_group?.raw}>{formatSID(diff.old_group)}</div>
+                        <div class="arrow" aria-hidden="true">→</div>
+                        <div class="new" title={diff.new_group?.raw}>{formatSID(diff.new_group)}</div>
+                    </div>
                 {/if}
                 {#if diff.control_flags_changed}
-                    <span class="meta-item">
-                        <span class="label">Flags:</span>
-                        <span class="old">{formatControlFlags(diff.old_control_flags)}</span>
-                        <span class="arrow">→</span>
-                        <span class="new">{formatControlFlags(diff.new_control_flags)}</span>
-                    </span>
+                    <div class="diff-row">
+                        <div class="attr"><strong>Control flags</strong></div>
+                        <div class="old">{formatControlFlags(diff.old_control_flags)}</div>
+                        <div class="arrow" aria-hidden="true">→</div>
+                        <div class="new">{formatControlFlags(diff.new_control_flags)}</div>
+                    </div>
                 {/if}
             </div>
         {/if}
 
         {#if diff.dacl_diff}
-            <div class="dacl-section">
-                <div class="section-header">
-                    <h4>DACL</h4>
-                    <div class="tabs">
-                        <button
-                            class="tab"
-                            class:active={activeTab === 'after'}
-                            onclick={() => activeTab = 'after'}
-                        >
-                            After
-                            {#if newCounts}
-                                <span class="badge-group">
-                                    {#if newCounts.added > 0}<span class="badge added">+{newCounts.added}</span>{/if}
-                                    {#if newCounts.moved > 0}<span class="badge moved">↔{newCounts.moved}</span>{/if}
-                                </span>
-                            {/if}
-                        </button>
-                        <button
-                            class="tab"
-                            class:active={activeTab === 'before'}
-                            onclick={() => activeTab = 'before'}
-                        >
-                            Before
-                            {#if oldCounts}
-                                <span class="badge-group">
-                                    {#if oldCounts.removed > 0}<span class="badge removed">-{oldCounts.removed}</span>{/if}
-                                    {#if oldCounts.moved > 0}<span class="badge moved">↔{oldCounts.moved}</span>{/if}
-                                </span>
-                            {/if}
-                        </button>
-                    </div>
-                </div>
+            <div class="tabs" role="tablist" aria-label="Views of the access list">
+                {#each tabOrder as name, i}
+                    <button
+                        class="tab"
+                        role="tab"
+                        id="{uid}-tab-{name}"
+                        aria-selected={tab === name}
+                        aria-controls="{uid}-pane-{name}"
+                        tabindex={tab === name ? 0 : -1}
+                        onclick={() => (tab = name)}
+                        onkeydown={(e) => onTabKey(e, i)}
+                    >
+                        {tabNames[name]}
+                        {#if name === 'changes'}
+                            <span class="tab-count">{entryChanges}</span>
+                        {:else}
+                            <span class="tab-count">{(name === 'before' ? diff.dacl_diff.old_aces : diff.dacl_diff.new_aces)?.length ?? 0}</span>
+                        {/if}
+                    </button>
+                {/each}
+            </div>
 
-                <div class="ace-list">
-                    {#if activeTab === 'before' && diff.dacl_diff.old_aces}
-                        {@render aceTable(diff.dacl_diff.old_aces, 'before')}
-                    {:else if activeTab === 'after' && diff.dacl_diff.new_aces}
-                        {@render aceTable(diff.dacl_diff.new_aces, 'after')}
-                    {:else}
-                        <div class="empty">No ACEs</div>
+            <div class="tabcontent" id="{uid}-pane-{tab}" role="tabpanel" aria-labelledby="{uid}-tab-{tab}">
+                {#if tab === 'changes'}
+                    {#if entryChanges === 0}
+                        <div class="empty">
+                            <strong>No access entry was added, removed or changed</strong>
+                            {descriptorChanged ? 'Only the descriptor settings above are different.' : 'The entries are the same before and after.'}
+                        </div>
                     {/if}
-                </div>
+                    {@render cards('added', added)}
+                    {@render cards('removed', removed)}
+                    {@render cards('modified', modified)}
+
+                    {#if reordered.length > 0}
+                        <div class="group">
+                            <div class="section-label">
+                                <span class="label">Reordered {reordered.length === 1 ? 'entry' : 'entries'} · {reordered.length}</span>
+                            </div>
+                            <p class="notice">
+                                <strong>The order of these entries changed relative to others.</strong>
+                                Order can matter: the directory evaluates entries from the top.
+                            </p>
+                            {@render positions(reordered)}
+                        </div>
+                    {/if}
+
+                    {#if shifted.length > 0}
+                        <details class="disclosure shifted">
+                            <summary>
+                                <span>{shifted.length} {shifted.length === 1 ? 'entry has a new position number' : 'entries have new position numbers'}</span>
+                                <span class="tag">Order unchanged</span>
+                            </summary>
+                            <div class="details-body">
+                                <p>
+                                    These entries are in the same order as before. Their numbers are different only
+                                    because entries above them were added or removed.
+                                </p>
+                                {@render positions(shifted)}
+                            </div>
+                        </details>
+                    {/if}
+                {:else if tab === 'before'}
+                    <AceTable rows={diff.dacl_diff.old_aces ?? []} view="before" />
+                {:else}
+                    <AceTable rows={diff.dacl_diff.new_aces ?? []} view="after" />
+                {/if}
             </div>
         {/if}
     {/if}
-</div>
+</section>
 
 <style>
-    .sd-diff {
-        padding: 1.5rem;
-        width: 100%;
+    .descriptor {
+        padding-bottom: 6px;
     }
 
-    .status-msg {
-        color: var(--text-muted);
-        padding: 2rem;
-        text-align: center;
-        font-size: 0.95rem;
+    .descriptor .label {
+        margin-bottom: 8px;
     }
 
-    .status-msg.error {
-        color: var(--diff-remove);
+    .group + .group {
+        margin-top: 20px;
     }
 
-    /* Owner/Group meta changes */
-    .meta-changes {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 2rem;
-        padding: 1.25rem 1.5rem;
-        background: var(--bg-surface);
-        border-radius: 8px;
-        margin-bottom: 1.5rem;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.875rem;
+    .section-label {
+        margin-bottom: 10px;
     }
 
-    .meta-item {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
+    .more {
+        margin-top: 10px;
     }
 
-    .meta-item .label {
-        color: var(--text-muted);
-        font-weight: 500;
+    .positions {
+        max-height: 420px;
     }
 
-    .meta-item .old {
-        color: var(--diff-remove);
+    .positions table {
+        min-width: 560px;
     }
 
-    .meta-item .new {
-        color: var(--diff-add);
+    .shifted {
+        margin-top: 16px;
+        border-top: 1px solid var(--line);
+        padding-top: 12px;
     }
 
-    .meta-item .arrow {
-        color: var(--text-muted);
+    .shifted:first-child {
+        margin-top: 0;
+        border-top: 0;
+        padding-top: 0;
     }
 
-    /* DACL Section */
-    .dacl-section {
-        background: var(--bg-surface);
-        border-radius: 8px;
-        overflow: hidden;
-        width: 100%;
-    }
-
-    .section-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 1rem 1.5rem;
-        background: var(--bg-elevated);
-    }
-
-    .section-header h4 {
-        margin: 0;
-        font-size: 0.75rem;
+    .shifted summary {
         font-weight: 600;
-        color: var(--text-secondary);
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
     }
 
-    /* Tabs */
-    .tabs {
-        display: flex;
-        gap: 0.5rem;
+    .shifted .details-body {
+        padding: 10px 0 0 17px;
+        color: var(--muted);
+        font-size: 13px;
     }
 
-    .tab {
-        display: flex;
-        align-items: center;
-        gap: 0.625rem;
-        padding: 0.5rem 1rem;
-        background: var(--bg-hover);
-        border: none;
-        border-radius: 6px;
-        color: var(--text-secondary);
-        font-size: 0.85rem;
-        font-weight: 500;
-        cursor: pointer;
-        transition: all 0.15s ease;
-    }
-
-    .tab:hover {
-        background: var(--border-medium);
-        color: var(--text-primary);
-    }
-
-    .tab.active {
-        background: var(--accent-primary-dim);
-        color: var(--accent-primary);
-    }
-
-    .badge-group {
-        display: flex;
-        gap: 0.375rem;
-    }
-
-    .badge {
-        padding: 0.15rem 0.45rem;
-        border-radius: 4px;
-        font-size: 0.7rem;
-        font-weight: 600;
-        font-family: 'JetBrains Mono', monospace;
-    }
-
-    .badge.added {
-        background: var(--diff-add-bg);
-        color: var(--diff-add);
-    }
-
-    .badge.removed {
-        background: var(--diff-remove-bg);
-        color: var(--diff-remove);
-    }
-
-    .badge.moved {
-        background: var(--diff-move-bg);
-        color: var(--diff-move);
-    }
-
-    /* ACE Table */
-    .ace-list {
-        overflow-x: auto;
-        width: 100%;
-    }
-
-    .ace-table {
-        width: 100%;
-        border-collapse: separate;
-        border-spacing: 0;
-        font-size: 0.875rem;
-    }
-
-    .ace-table th {
-        padding: 0.875rem 1rem;
-        text-align: left;
-        font-weight: 500;
-        color: var(--text-muted);
-        font-size: 0.7rem;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        background: var(--bg-base);
-        white-space: nowrap;
-        position: sticky;
-        top: 0;
-    }
-
-    .ace-table td {
-        padding: 0.875rem 1rem;
-        color: var(--text-primary);
-        vertical-align: middle;
-    }
-
-    /* Zebra striping */
-    .ace-table tbody tr:nth-child(odd) {
-        background: var(--bg-elevated);
-    }
-
-    .ace-table tbody tr:nth-child(even) {
-        background: var(--bg-surface);
-    }
-
-    /* Column styles - using td. prefix for higher specificity */
-    td.col-pos {
-        width: 50px;
-        color: var(--text-muted);
-        text-align: right;
-        padding-right: 1.25rem;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.8rem;
-    }
-
-    td.col-status {
-        width: 70px;
-        text-align: center;
-    }
-
-    td.col-type {
-        width: 160px;
-        white-space: nowrap;
-        color: var(--text-secondary);
-        font-size: 0.8rem;
-    }
-
-    td.col-principal {
-        min-width: 220px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-family: 'JetBrains Mono', monospace;
-    }
-
-    td.col-rights {
-        min-width: 200px;
-        color: var(--accent-primary);
-        font-size: 0.8rem;
-        font-weight: 500;
-    }
-
-    td.col-guid {
-        color: var(--text-muted);
-        font-size: 0.75rem;
-        font-family: 'JetBrains Mono', monospace;
-        opacity: 0.7;
-    }
-
-    /* Status icons */
-    .status-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 28px;
-        padding: 0.2rem 0.4rem;
-        border-radius: 4px;
-        font-weight: 600;
-        font-size: 0.75rem;
-        font-family: 'JetBrains Mono', monospace;
-    }
-
-    .status-icon.added {
-        color: var(--diff-add);
-        background: var(--diff-add-bg);
-    }
-
-    .status-icon.removed {
-        color: var(--diff-remove);
-        background: var(--diff-remove-bg);
-    }
-
-    .status-icon.moved {
-        color: var(--diff-move);
-        background: var(--diff-move-bg);
-    }
-
-    .status-icon.unchanged {
-        color: transparent;
-    }
-
-    /* Row highlighting by status - using tbody for higher specificity */
-    .ace-table tbody tr.status-added {
-        background: var(--diff-add-bg);
-    }
-
-    .ace-table tbody tr.status-removed {
-        background: var(--diff-remove-bg);
-    }
-
-    .ace-table tbody tr.status-moved {
-        background: var(--diff-move-bg);
-    }
-
-    .ace-table tbody tr:not(.status-added):not(.status-removed):not(.status-moved):hover {
-        background: var(--bg-hover);
-    }
-
-    .empty {
-        padding: 3rem;
-        text-align: center;
-        color: var(--text-muted);
-        font-size: 0.95rem;
+    .shifted .details-body p {
+        margin-bottom: 10px;
     }
 </style>

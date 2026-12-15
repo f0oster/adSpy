@@ -34,6 +34,15 @@ func (i Identity) Matches(other Identity) bool {
 	return strings.EqualFold(i.DCFQDN, other.DCFQDN) && i.InvocationID == other.InvocationID
 }
 
+// Present is what a listing of one naming context found.
+type Present struct {
+	// GUIDs of the objects that are there.
+	GUIDs []uuid.UUID
+	// UnreadableDNs are objects that are there but whose objectGUID could
+	// not be read, so they can only be recognised by name.
+	UnreadableDNs []string
+}
+
 // Failure describes an object that could not be read or stored.
 type Failure struct {
 	ObjectGUID uuid.UUID // uuid.Nil when it could not be determined
@@ -98,6 +107,13 @@ type Poller struct {
 	// MaxBackoff caps the delay between cycles after repeated failures.
 	MaxBackoff time.Duration
 
+	// Sweep, when set, looks for objects that are gone from the directory.
+	// It runs after a successful cycle, at most once per SweepInterval. It
+	// catches deletions the poll did not see as a tombstone.
+	Sweep         func(ctx context.Context) error
+	SweepInterval time.Duration
+	nextSweep     time.Time
+
 	loaded   bool
 	identity Identity
 	cursor   int64
@@ -127,6 +143,7 @@ func (p *Poller) Run(ctx context.Context) error {
 			slog.Error("poll cycle failed", "error", err, "consecutive_failures", consecutiveFailures, "retry_in", delay)
 		} else {
 			consecutiveFailures = 0
+			p.sweepIfDue(ctx)
 		}
 
 		select {
@@ -135,6 +152,30 @@ func (p *Poller) Run(ctx context.Context) error {
 		case <-time.After(delay):
 		}
 	}
+}
+
+// sweepRetryDelay is how long to wait after a failed sweep. A sweep lists
+// the whole directory, so it is not retried with every cycle.
+const sweepRetryDelay = time.Minute
+
+// sweepIfDue runs the sweep when one is configured and due. A failed sweep
+// is logged and tried again a little later; it never stops polling.
+func (p *Poller) sweepIfDue(ctx context.Context) {
+	if p.Sweep == nil || p.SweepInterval <= 0 {
+		return
+	}
+	if time.Now().Before(p.nextSweep) {
+		return
+	}
+	if err := p.Sweep(ctx); err != nil {
+		if ctx.Err() == nil {
+			retryIn := min(sweepRetryDelay, p.SweepInterval)
+			slog.Error("sweep for deleted objects failed", "error", err, "retry_in", retryIn)
+			p.nextSweep = time.Now().Add(retryIn)
+		}
+		return
+	}
+	p.nextSweep = time.Now().Add(p.SweepInterval)
 }
 
 func backoff(interval, maxBackoff time.Duration, failures int) time.Duration {

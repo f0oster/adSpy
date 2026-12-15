@@ -19,6 +19,27 @@ type ADObject struct {
 	NamingContext string `json:"naming_context"`
 	UpdatedAt     string `json:"updated_at"`
 	DeletedAt     string `json:"deleted_at,omitempty"`
+	// Summary is set when a single object is asked for.
+	Summary *ObjectSummary `json:"summary,omitempty"`
+}
+
+// ObjectSummary says how much history adSpy holds for an object.
+type ObjectSummary struct {
+	Versions      int64  `json:"versions"`
+	FirstSeenAt   string `json:"first_seen_at"`
+	LastChangedAt string `json:"last_changed_at"`
+	// ChangedAttributes are the attributes that have ever changed on it.
+	ChangedAttributes []string `json:"changed_attributes"`
+}
+
+// PollFailure is an object the poller could not record.
+type PollFailure struct {
+	ID         int64  `json:"id"`
+	ObjectID   string `json:"object_id,omitempty"`
+	DN         string `json:"dn"`
+	USNChanged int64  `json:"usn_changed,omitempty"`
+	Error      string `json:"error"`
+	OccurredAt string `json:"occurred_at"`
 }
 
 type ObjectList struct {
@@ -30,7 +51,9 @@ type ObjectList struct {
 
 // Version is one recorded state of an object.
 type Version struct {
-	VersionID  int64  `json:"version_id"`
+	VersionID int64 `json:"version_id"`
+	// Number is the version's place in the object's history, from 1.
+	Number     int64  `json:"number"`
 	USNChanged int64  `json:"usn_changed"`
 	ChangeType string `json:"change_type" ts:"ChangeType"`
 	// ObservedAt is when the poller saw this state.
@@ -38,6 +61,8 @@ type Version struct {
 	// WhenChanged is the object's whenChanged attribute at that point.
 	WhenChanged string `json:"when_changed,omitempty"`
 	ModifiedBy  string `json:"modified_by,omitempty"`
+	// Attributes names the attributes that changed in this version.
+	Attributes []string `json:"attributes"`
 	// Gap is set when this version was recorded while catching up after a
 	// period without polling. It may combine several changes.
 	Gap *PollGap `json:"gap,omitempty"`
@@ -95,14 +120,16 @@ type VersionDetail struct {
 
 // FeedItem is one entry of the change feed.
 type FeedItem struct {
-	VersionID   int64  `json:"version_id"`
-	ObjectID    string `json:"object_id"`
-	DN          string `json:"dn"`
-	ObjectType  string `json:"object_type"`
-	ChangeType  string `json:"change_type" ts:"ChangeType"`
-	USNChanged  int64  `json:"usn_changed"`
-	ObservedAt  string `json:"observed_at"`
-	WhenChanged string `json:"when_changed,omitempty"`
+	VersionID  int64  `json:"version_id"`
+	ObjectID   string `json:"object_id"`
+	DN         string `json:"dn"`
+	ObjectType string `json:"object_type"`
+	// ObjectDeleted is set when the object is deleted now.
+	ObjectDeleted bool   `json:"object_deleted"`
+	ChangeType    string `json:"change_type" ts:"ChangeType"`
+	USNChanged    int64  `json:"usn_changed"`
+	ObservedAt    string `json:"observed_at"`
+	WhenChanged   string `json:"when_changed,omitempty"`
 	// Attributes names the attributes that changed in this version.
 	Attributes []string `json:"attributes"`
 }
@@ -113,6 +140,12 @@ type Feed struct {
 	Limit   int        `json:"limit"`
 	Offset  int        `json:"offset"`
 	HasMore bool       `json:"has_more"`
+}
+
+// NamingContext is a directory partition with recorded objects.
+type NamingContext struct {
+	DN      string `json:"dn"`
+	Objects int64  `json:"objects"`
 }
 
 // Health describes how current the recorded data is.
@@ -139,6 +172,12 @@ type Health struct {
 type SDDiffRequest struct {
 	OldValue string `json:"old_value"`
 	NewValue string `json:"new_value"`
+}
+
+// SDViewRequest asks for a description of one security descriptor,
+// base64-encoded.
+type SDViewRequest struct {
+	Value string `json:"value"`
 }
 
 // Error is the body of every failed request.

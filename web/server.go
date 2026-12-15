@@ -94,8 +94,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/versions/{id}/changes", s.handleGetVersionChanges)
 	s.mux.HandleFunc("GET /api/changes", s.handleListChanges)
 	s.mux.HandleFunc("GET /api/changed-attributes", s.handleListChangedAttributes)
+	s.mux.HandleFunc("GET /api/failures", s.handleListFailures)
 	s.mux.HandleFunc("POST /api/sddiff", s.handleSDDiff)
+	s.mux.HandleFunc("POST /api/sdview", s.handleSDView)
 	s.mux.HandleFunc("GET /api/object-types", s.handleGetObjectTypes)
+	s.mux.HandleFunc("GET /api/naming-contexts", s.handleListNamingContexts)
 
 	// Static file serving for Svelte app
 	distFS, err := fs.Sub(frontendFS, "frontend/dist")

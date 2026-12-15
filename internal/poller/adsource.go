@@ -190,3 +190,27 @@ func entryFailure(entry *ldap.Entry, err error) Failure {
 	}
 	return failure
 }
+
+// PresentObjects lists the live objects in each polled naming context.
+func (s *ADSource) PresentObjects(ctx context.Context) (map[string]Present, error) {
+	present := make(map[string]Present)
+	for _, nc := range s.searchOrder() {
+		var found Present
+		err := s.AD.ListObjectGUIDs(nc, func(guids []uuid.UUID, unreadable []string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			found.GUIDs = append(found.GUIDs, guids...)
+			found.UnreadableDNs = append(found.UnreadableDNs, unreadable...)
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("listing objects in %s: %w", nc, err)
+		}
+		if len(found.UnreadableDNs) > 0 {
+			slog.Debug("objects without a readable objectGUID", "naming_context", nc, "objects", len(found.UnreadableDNs))
+		}
+		present[nc] = found
+	}
+	return present, nil
+}

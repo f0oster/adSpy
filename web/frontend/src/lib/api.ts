@@ -2,13 +2,16 @@ import type {
   ObjectsResponse,
   TimelineResponse,
   Health,
+  NamingContext,
   AttributeChange,
   SDDiffResponse,
+  SDView,
   FetchObjectsParams,
   FetchChangesParams,
   ADObject,
   VersionDetail,
   Feed,
+  PollFailure,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -26,11 +29,18 @@ export class ApiError extends Error {
 
 async function handleResponse<T>(response: Response, endpoint: string): Promise<T> {
   if (!response.ok) {
+    // The server explains what was wrong with a request.
+    let explained = '';
+    try {
+      explained = (await response.json()).error ?? '';
+    } catch {
+      // No explanation; fall back to the status.
+    }
     const message = response.status === 404
-      ? 'Resource not found'
+      ? explained || 'Resource not found'
       : response.status >= 500
         ? 'Server error - please try again'
-        : `Request failed (${response.status})`;
+        : explained || `Request failed (${response.status})`;
     throw new ApiError(message, response.status, endpoint);
   }
   try {
@@ -41,10 +51,11 @@ async function handleResponse<T>(response: Response, endpoint: string): Promise<
 }
 
 export async function fetchObjects(params: FetchObjectsParams = {}): Promise<ObjectsResponse> {
-  const { type = '', search = '', limit = 50, offset = 0 } = params;
+  const { type = '', search = '', namingContext = '', limit = 50, offset = 0 } = params;
   const urlParams = new URLSearchParams();
   if (type) urlParams.set('type', type);
   if (search) urlParams.set('search', search);
+  if (namingContext) urlParams.set('naming_context', namingContext);
   urlParams.set('limit', limit.toString());
   urlParams.set('offset', offset.toString());
 
@@ -53,8 +64,16 @@ export async function fetchObjects(params: FetchObjectsParams = {}): Promise<Obj
   return handleResponse<ObjectsResponse>(response, endpoint);
 }
 
-export async function fetchObjectTimeline(id: string, limit = 50, offset = 0): Promise<TimelineResponse> {
-  const endpoint = `${API_BASE}/objects/${id}/timeline?limit=${limit}&offset=${offset}`;
+export async function fetchFailures(): Promise<PollFailure[]> {
+  const endpoint = `${API_BASE}/failures`;
+  const response = await fetch(endpoint);
+  return handleResponse<PollFailure[]>(response, endpoint);
+}
+
+/** With attribute set, only the versions that changed that attribute. */
+export async function fetchObjectTimeline(id: string, limit = 50, offset = 0, attribute = ''): Promise<TimelineResponse> {
+  const filter = attribute ? `&attribute=${encodeURIComponent(attribute)}` : '';
+  const endpoint = `${API_BASE}/objects/${id}/timeline?limit=${limit}&offset=${offset}${filter}`;
   const response = await fetch(endpoint);
   return handleResponse<TimelineResponse>(response, endpoint);
 }
@@ -79,6 +98,7 @@ export async function fetchVersion(versionId: number): Promise<VersionDetail> {
 
 export async function fetchChanges(params: FetchChangesParams = {}): Promise<Feed> {
   const urlParams = new URLSearchParams();
+  if (params.search) urlParams.set('search', params.search);
   if (params.attribute) urlParams.set('attribute', params.attribute);
   if (params.type) urlParams.set('type', params.type);
   if (params.changeType) urlParams.set('change_type', params.changeType);
@@ -96,6 +116,12 @@ export async function fetchChangedAttributes(): Promise<string[]> {
   const endpoint = `${API_BASE}/changed-attributes`;
   const response = await fetch(endpoint);
   return handleResponse<string[]>(response, endpoint);
+}
+
+export async function fetchNamingContexts(): Promise<NamingContext[]> {
+  const endpoint = `${API_BASE}/naming-contexts`;
+  const response = await fetch(endpoint);
+  return handleResponse<NamingContext[]>(response, endpoint);
 }
 
 export async function fetchHealth(): Promise<Health> {
@@ -118,6 +144,16 @@ export async function fetchSDDiff(oldValue: string, newValue: string): Promise<S
     body: JSON.stringify({ old_value: oldValue, new_value: newValue }),
   });
   return handleResponse<SDDiffResponse>(response, endpoint);
+}
+
+export async function fetchSDView(value: string): Promise<SDView> {
+  const endpoint = `${API_BASE}/sdview`;
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  return handleResponse<SDView>(response, endpoint);
 }
 
 export async function fetchObjectTypes(): Promise<string[]> {

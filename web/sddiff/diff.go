@@ -1,6 +1,8 @@
 package sddiff
 
 import (
+	"sort"
+
 	"github.com/f0oster/gontsd"
 )
 
@@ -38,16 +40,23 @@ type ACLDiffDTO struct {
 
 // ACEStateDTO represents a single ACE with its change status.
 type ACEStateDTO struct {
-	Position  int         `json:"position"`
-	ACE       *ACEInfoDTO `json:"ace"`
-	Status    string      `json:"status" ts:"ACEStatusType"` // "unchanged", "added", "removed", "moved"
-	MovedTo   int         `json:"moved_to,omitempty"`
-	MovedFrom int         `json:"moved_from,omitempty"`
+	Position int         `json:"position"`
+	ACE      *ACEInfoDTO `json:"ace"`
+	// "unchanged", "added", "removed", "modified", "moved", or "shifted".
+	// A shifted entry kept its place among the entries around it; only its
+	// number changed, because entries before it were added or removed. A
+	// moved entry changed its order relative to others.
+	Status    string `json:"status" ts:"ACEStatusType"`
+	MovedTo   int    `json:"moved_to,omitempty"`
+	MovedFrom int    `json:"moved_from,omitempty"`
 }
 
 // ACEDiffDTO represents a single ACE change.
 type ACEDiffDTO struct {
-	Type            string      `json:"type"` // "added", "removed", "modified", "reordered", "modified_reordered"
+	// "added", "removed", "modified", "reordered", "modified_reordered", or
+	// "shifted": the entry has a new position number only because entries
+	// before it were added or removed.
+	Type            string      `json:"type"`
 	OldPosition     int         `json:"old_position"`
 	NewPosition     int         `json:"new_position"`
 	OldACE          *ACEInfoDTO `json:"old_ace,omitempty"`
@@ -188,15 +197,92 @@ func convertACLDiff(aclDiff *gontsd.ACLDiff, oldACL, newACL *gontsd.ACL) *ACLDif
 		} else if dt.Has(gontsd.DiffAdded) {
 			newStatus[aceDiff.NewPosition] = ACEStateDTO{Status: "added"}
 		} else if dt.Has(gontsd.DiffModified) || dt.Has(gontsd.DiffReordered) {
-			oldStatus[aceDiff.OldPosition] = ACEStateDTO{Status: "moved", MovedTo: aceDiff.NewPosition}
-			newStatus[aceDiff.NewPosition] = ACEStateDTO{Status: "moved", MovedFrom: aceDiff.OldPosition}
+			status := "moved"
+			if !dt.Has(gontsd.DiffReordered) {
+				status = "modified"
+			}
+			oldStatus[aceDiff.OldPosition] = ACEStateDTO{Status: status, MovedTo: aceDiff.NewPosition}
+			newStatus[aceDiff.NewPosition] = ACEStateDTO{Status: status, MovedFrom: aceDiff.OldPosition}
 		}
 	}
+
+	markShifted(dto, oldStatus, newStatus, oldACL, newACL)
 
 	dto.OldACEs = annotateACEs(oldACL, oldStatus)
 	dto.NewACEs = annotateACEs(newACL, newStatus)
 
 	return dto
+}
+
+// markShifted tells entries that were really reordered from entries whose
+// position number changed only because others were added or removed.
+func markShifted(dto *ACLDiffDTO, oldStatus, newStatus map[int]ACEStateDTO, oldACL, newACL *gontsd.ACL) {
+	// Every entry present before and after, as (old position, new position).
+	var pairs [][2]int
+	for _, d := range dto.ACEDiffs {
+		if d.Type != "added" && d.Type != "removed" {
+			pairs = append(pairs, [2]int{d.OldPosition, d.NewPosition})
+		}
+	}
+	if oldACL != nil && newACL != nil {
+		// An entry with no difference recorded is at the same position in both.
+		for i := 0; i < len(oldACL.ACEs) && i < len(newACL.ACEs); i++ {
+			_, changedOld := oldStatus[i]
+			_, changedNew := newStatus[i]
+			if !changedOld && !changedNew {
+				pairs = append(pairs, [2]int{i, i})
+			}
+		}
+	}
+	kept := keptOrder(pairs)
+
+	for i := range dto.ACEDiffs {
+		d := &dto.ACEDiffs[i]
+		if !kept[d.NewPosition] {
+			continue
+		}
+		switch d.Type {
+		case "reordered":
+			d.Type = "shifted"
+			o, n := oldStatus[d.OldPosition], newStatus[d.NewPosition]
+			o.Status, n.Status = "shifted", "shifted"
+			oldStatus[d.OldPosition], newStatus[d.NewPosition] = o, n
+		case "modified_reordered":
+			d.Type = "modified"
+			o, n := oldStatus[d.OldPosition], newStatus[d.NewPosition]
+			o.Status, n.Status = "modified", "modified"
+			oldStatus[d.OldPosition], newStatus[d.NewPosition] = o, n
+		}
+	}
+}
+
+// keptOrder takes entries as (old position, new position) and returns the
+// new positions of a largest set of them that are in the same order before
+// and after. The entries left out are the ones that were really reordered.
+func keptOrder(pairs [][2]int) map[int]bool {
+	sort.Slice(pairs, func(a, b int) bool { return pairs[a][1] < pairs[b][1] })
+	// Longest increasing run of old positions, by patience sorting.
+	tails := []int{}                    // index into pairs of the last entry of a run of each length
+	previous := make([]int, len(pairs)) // the entry before each one in its run
+	for i, p := range pairs {
+		at := sort.Search(len(tails), func(k int) bool { return pairs[tails[k]][0] >= p[0] })
+		previous[i] = -1
+		if at > 0 {
+			previous[i] = tails[at-1]
+		}
+		if at == len(tails) {
+			tails = append(tails, i)
+		} else {
+			tails[at] = i
+		}
+	}
+	kept := map[int]bool{}
+	if len(tails) > 0 {
+		for i := tails[len(tails)-1]; i >= 0; i = previous[i] {
+			kept[pairs[i][1]] = true
+		}
+	}
+	return kept
 }
 
 func annotateACEs(acl *gontsd.ACL, status map[int]ACEStateDTO) []ACEStateDTO {

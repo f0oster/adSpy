@@ -54,3 +54,14 @@ func TestValues(t *testing.T) {
 		t.Errorf("no values should give nil, got %v", got)
 	}
 }
+
+func TestValue_ConsistencyGuid(t *testing.T) {
+	// The bytes of objectGUID b964503f-6d7f-4d35-bbc3-b7403374cd24.
+	got, ok := Value("mS-DS-ConsistencyGuid", "P1BkuX9tNU27w7dAM3TNJA==")
+	if !ok || got != "b964503f-6d7f-4d35-bbc3-b7403374cd24" {
+		t.Errorf("got %q (%v)", got, ok)
+	}
+	if _, ok := Value("mS-DS-ConsistencyGuid", "base64:AAEC"); ok {
+		t.Error("a value that is not 16 bytes was decoded as a GUID")
+	}
+}

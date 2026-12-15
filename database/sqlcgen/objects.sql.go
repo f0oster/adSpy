@@ -25,39 +25,48 @@ func (q *Queries) ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) err
 }
 
 const getObjectState = `-- name: GetObjectState :one
-SELECT distinguishedName, last_processed_usn, current_version_id
+SELECT distinguishedName, object_type, last_processed_usn, current_version_id, deleted_at
 FROM Objects
 WHERE object_id = $1
 FOR UPDATE
 `
 
 type GetObjectStateRow struct {
-	Distinguishedname string      `json:"distinguishedname"`
-	LastProcessedUsn  pgtype.Int8 `json:"last_processed_usn"`
-	CurrentVersionID  pgtype.Int8 `json:"current_version_id"`
+	Distinguishedname string             `json:"distinguishedname"`
+	ObjectType        string             `json:"object_type"`
+	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
+	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
 func (q *Queries) GetObjectState(ctx context.Context, objectID pgtype.UUID) (GetObjectStateRow, error) {
 	row := q.db.QueryRow(ctx, getObjectState, objectID)
 	var i GetObjectStateRow
-	err := row.Scan(&i.Distinguishedname, &i.LastProcessedUsn, &i.CurrentVersionID)
+	err := row.Scan(
+		&i.Distinguishedname,
+		&i.ObjectType,
+		&i.LastProcessedUsn,
+		&i.CurrentVersionID,
+		&i.DeletedAt,
+	)
 	return i, err
 }
 
 const insertObject = `-- name: InsertObject :exec
-INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id)
+INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id, deleted_at)
 VALUES (
     $1, $2, $3,
-    $4, $5
+    $4, $5, $6
 )
 `
 
 type InsertObjectParams struct {
-	ObjectID          pgtype.UUID `json:"object_id"`
-	ObjectType        string      `json:"object_type"`
-	DistinguishedName string      `json:"distinguished_name"`
-	NamingContext     string      `json:"naming_context"`
-	DomainID          pgtype.UUID `json:"domain_id"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	DistinguishedName string             `json:"distinguished_name"`
+	NamingContext     string             `json:"naming_context"`
+	DomainID          pgtype.UUID        `json:"domain_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
 func (q *Queries) InsertObject(ctx context.Context, arg InsertObjectParams) error {
@@ -67,6 +76,7 @@ func (q *Queries) InsertObject(ctx context.Context, arg InsertObjectParams) erro
 		arg.DistinguishedName,
 		arg.NamingContext,
 		arg.DomainID,
+		arg.DeletedAt,
 	)
 	return err
 }
@@ -93,16 +103,18 @@ SET object_type = $1,
     distinguishedName = $2,
     last_processed_usn = $3,
     current_version_id = $4,
+    deleted_at = $5,
     updated_at = now()
-WHERE object_id = $5
+WHERE object_id = $6
 `
 
 type UpdateObjectVersionParams struct {
-	ObjectType        string      `json:"object_type"`
-	DistinguishedName string      `json:"distinguished_name"`
-	LastProcessedUsn  pgtype.Int8 `json:"last_processed_usn"`
-	CurrentVersionID  pgtype.Int8 `json:"current_version_id"`
-	ObjectID          pgtype.UUID `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	DistinguishedName string             `json:"distinguished_name"`
+	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
+	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
 }
 
 func (q *Queries) UpdateObjectVersion(ctx context.Context, arg UpdateObjectVersionParams) error {
@@ -111,6 +123,7 @@ func (q *Queries) UpdateObjectVersion(ctx context.Context, arg UpdateObjectVersi
 		arg.DistinguishedName,
 		arg.LastProcessedUsn,
 		arg.CurrentVersionID,
+		arg.DeletedAt,
 		arg.ObjectID,
 	)
 	return err

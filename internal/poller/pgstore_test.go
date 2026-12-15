@@ -473,3 +473,187 @@ func TestPGStore_StoresNamingContext(t *testing.T) {
 		t.Errorf("naming context = %q, want %q", nc, s.NamingContext)
 	}
 }
+
+// objectRow reads what the Objects table says about an object.
+func (f *storeFixture) objectRow(t *testing.T, id uuid.UUID) (dn, objectType string, deleted bool) {
+	t.Helper()
+	if err := f.pool.QueryRow(context.Background(),
+		"SELECT distinguishedName, object_type, deleted_at IS NOT NULL FROM Objects WHERE object_id = $1", id,
+	).Scan(&dn, &objectType, &deleted); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func TestPGStore_TombstoneIsRecordedAsDeletedThenRestored(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+	live := snap(id, 10, map[string][]string{"cn": {"alice"}, "description": {"one"}})
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{live}})
+
+	// The tombstone: renamed, moved to Deleted Objects, attributes stripped.
+	tombstone := snap(id, 11, map[string][]string{"cn": {"alice\nDEL:" + id.String()}, "isDeleted": {"TRUE"}})
+	tombstone.DN = `CN=alice\0ADEL:` + id.String() + ",CN=Deleted Objects,DC=example,DC=com"
+	tombstone.ObjectType = "deletedObject"
+	tombstone.IsDeleted = true
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{tombstone}})
+
+	dn, objectType, deleted := f.objectRow(t, id)
+	if !deleted {
+		t.Error("object is not marked deleted")
+	}
+	if dn != live.DN || objectType != "user" {
+		t.Errorf("a deleted object should keep its name and type, got %q (%s)", dn, objectType)
+	}
+
+	// A later change to the tombstone is not a second deletion.
+	tombstone2 := snap(id, 12, map[string][]string{"cn": {"alice\nDEL:" + id.String()}, "isDeleted": {"TRUE"}, "description": {"x"}})
+	tombstone2.DN, tombstone2.ObjectType, tombstone2.IsDeleted = tombstone.DN, "deletedObject", true
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{tombstone2}})
+	if _, _, deleted := f.objectRow(t, id); !deleted {
+		t.Error("object should still be deleted")
+	}
+
+	restored := snap(id, 13, map[string][]string{"cn": {"alice"}, "description": {"one"}})
+	restored.DN = "CN=alice,OU=Restored,DC=example,DC=com"
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{restored}})
+
+	if got := f.changeTypes(t, id); !slices.Equal(got, []string{"created", "deleted", "modified", "restored"}) {
+		t.Errorf("change types %v, want [created deleted modified restored]", got)
+	}
+	dn, objectType, deleted = f.objectRow(t, id)
+	if deleted || dn != restored.DN || objectType != "user" {
+		t.Errorf("after restore: dn=%q type=%s deleted=%v", dn, objectType, deleted)
+	}
+}
+
+func TestPGStore_ObjectFirstSeenAsTombstoneIsDeleted(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+	tombstone := snap(id, 10, map[string][]string{"cn": {"old"}, "isDeleted": {"TRUE"}})
+	tombstone.IsDeleted = true
+	f.apply(t, Page{Baseline: true, Snapshots: []*snapshot.Snapshot{tombstone}})
+
+	if _, _, deleted := f.objectRow(t, id); !deleted {
+		t.Error("an object first seen as a tombstone should be marked deleted")
+	}
+	if got := f.changeTypes(t, id); !slices.Equal(got, []string{"baseline"}) {
+		t.Errorf("change types %v, want [baseline]", got)
+	}
+}
+
+func TestPGStore_MarkMissingDeleted(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	const domainNC, configNC = "DC=example,DC=com", "CN=Configuration,DC=example,DC=com"
+
+	add := func(name, nc string, usn int64) uuid.UUID {
+		id := uuid.New()
+		s := snap(id, usn, map[string][]string{"cn": {name}})
+		s.NamingContext = nc
+		f.apply(t, Page{Snapshots: []*snapshot.Snapshot{s}})
+		return id
+	}
+	kept := add("kept", domainNC, 10)
+	gone := add("gone", domainNC, 11)
+	config := add("site", configNC, 12)
+	startedAt := time.Now().Add(time.Second)
+
+	// A partition that lists nothing is not trusted: nothing in it is marked.
+	result, err := f.store.MarkMissingDeleted(ctx, map[string]Present{domainNC: {GUIDs: []uuid.UUID{kept}}, configNC: {}}, startedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 1 || result.Restored != 0 {
+		t.Fatalf("result = %+v, want one object deleted", result)
+	}
+	if _, _, deleted := f.objectRow(t, gone); !deleted {
+		t.Error("the missing object is not marked deleted")
+	}
+	if _, _, deleted := f.objectRow(t, kept); deleted {
+		t.Error("an object that is present was marked deleted")
+	}
+	if _, _, deleted := f.objectRow(t, config); deleted {
+		t.Error("an object in a partition that listed nothing was marked deleted")
+	}
+	if got := f.changeTypes(t, gone); !slices.Equal(got, []string{"created", "deleted"}) {
+		t.Errorf("change types %v, want [created deleted]", got)
+	}
+	// The deleted version repeats the last known state.
+	if n := f.count(t, `SELECT count(DISTINCT attributes_snapshot::text) FROM ObjectVersions WHERE object_id = $1`, gone); n != 1 {
+		t.Errorf("the deleted version should repeat the last snapshot")
+	}
+
+	// Running it again changes nothing.
+	result, err = f.store.MarkMissingDeleted(ctx, map[string]Present{domainNC: {GUIDs: []uuid.UUID{kept}}}, time.Now().Add(time.Second))
+	if err != nil || result != (SweepResult{}) {
+		t.Errorf("second run: result=%+v err=%v, want nothing", result, err)
+	}
+
+	// The object turns up again.
+	result, err = f.store.MarkMissingDeleted(ctx, map[string]Present{domainNC: {GUIDs: []uuid.UUID{kept, gone}}}, time.Now().Add(time.Second))
+	if err != nil || result.Restored != 1 || result.Deleted != 0 {
+		t.Errorf("reappearance: result=%+v err=%v, want one restored", result, err)
+	}
+	if got := f.changeTypes(t, gone); !slices.Equal(got, []string{"created", "deleted", "restored"}) {
+		t.Errorf("change types %v, want [created deleted restored]", got)
+	}
+}
+
+func TestPGStore_MarkMissingDeletedIgnoresObjectsAddedDuringTheListing(t *testing.T) {
+	f := newStoreFixture(t)
+	startedAt := time.Now().Add(-time.Minute) // the listing began a minute ago
+
+	// Created after the listing began, so it is not in the list.
+	id := uuid.New()
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{snap(id, 10, map[string][]string{"cn": {"new"}})}})
+
+	result, err := f.store.MarkMissingDeleted(context.Background(),
+		map[string]Present{"": {GUIDs: []uuid.UUID{uuid.New()}}}, startedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 0 {
+		t.Error("an object created during the listing was marked deleted")
+	}
+}
+
+func TestPGStore_SweptObjectSeenLiveAgainIsRestored(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+	attrs := map[string][]string{"cn": {"alice"}}
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{snap(id, 10, attrs)}})
+
+	if _, err := f.store.MarkMissingDeleted(context.Background(),
+		map[string]Present{"": {GUIDs: []uuid.UUID{uuid.New()}}}, time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// The poll sees it again, with a new USN but no attribute differences.
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{snap(id, 20, attrs)}})
+
+	if got := f.changeTypes(t, id); !slices.Equal(got, []string{"created", "deleted", "restored"}) {
+		t.Errorf("change types %v, want [created deleted restored]", got)
+	}
+	if _, _, deleted := f.objectRow(t, id); deleted {
+		t.Error("object should be live again")
+	}
+}
+
+// Some objects, such as CN=NTDS Quotas, can be listed but not read: they are
+// there, but their GUID is not known.
+func TestPGStore_MarkMissingDeletedKeepsObjectsFoundOnlyByName(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+	s := snap(id, 10, map[string][]string{"cn": {"NTDS Quotas"}})
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{s}})
+
+	result, err := f.store.MarkMissingDeleted(context.Background(), map[string]Present{
+		"": {GUIDs: []uuid.UUID{uuid.New()}, UnreadableDNs: []string{"cn=ntds quotas,dc=example,dc=com"}},
+	}, time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 0 {
+		t.Error("an object that was listed, though without a GUID, was marked deleted")
+	}
+}

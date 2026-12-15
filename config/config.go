@@ -34,6 +34,9 @@ type ADSpyConfiguration struct {
 	PollConfiguration bool // POLL_CONFIGURATION, defaults to true
 	PollSchema        bool // POLL_SCHEMA, defaults to true
 	PollDNSZones      bool // POLL_DNS_ZONES, defaults to false
+	// DeletionSweepInterval is how often the poller lists the directory to
+	// find objects that are gone. Zero turns the check off.
+	DeletionSweepInterval time.Duration // DELETION_SWEEP_INTERVAL, defaults to 15m
 	// RetentionDays is how long versions are kept. Zero keeps them forever.
 	RetentionDays int // RETENTION_DAYS, defaults to 0
 	// StaleAfter is how long the web UI waits without a poll before it
@@ -63,25 +66,26 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 	}
 
 	return ADSpyConfiguration{
-		BaseDN:            os.Getenv("LDAP_BASEDN"),
-		DcFQDN:            os.Getenv("LDAP_DCFQDN"),
-		Username:          os.Getenv("LDAP_USERNAME"),
-		Password:          os.Getenv("LDAP_PASSWORD"),
-		KeytabFile:        os.Getenv("LDAP_KEYTAB_FILE"),
-		Realm:             os.Getenv("LDAP_REALM"),
-		TLSCAFile:         os.Getenv("LDAP_TLS_CA_FILE"),
-		TLSSkipVerify:     boolEnv("LDAP_TLS_SKIP_VERIFY", false),
-		ManagementDsn:     os.Getenv("DB_MANAGEMENT_DSN"),
-		AdSpyDsn:          os.Getenv("DB_ADSPY_DSN"),
-		PageSize:          pageSize,
-		PollInterval:      durationEnv("POLL_INTERVAL", 5*time.Second),
-		LogLevel:          logLevelEnv("LOG_LEVEL", slog.LevelInfo),
-		AttributeExclude:  listEnv("ATTRIBUTE_EXCLUDE"),
-		PollConfiguration: boolEnv("POLL_CONFIGURATION", true),
-		PollSchema:        boolEnv("POLL_SCHEMA", true),
-		PollDNSZones:      boolEnv("POLL_DNS_ZONES", false),
-		RetentionDays:     intEnv("RETENTION_DAYS", 0),
-		StaleAfter:        durationEnv("STALE_AFTER", 2*time.Minute),
+		BaseDN:                os.Getenv("LDAP_BASEDN"),
+		DcFQDN:                os.Getenv("LDAP_DCFQDN"),
+		Username:              os.Getenv("LDAP_USERNAME"),
+		Password:              os.Getenv("LDAP_PASSWORD"),
+		KeytabFile:            os.Getenv("LDAP_KEYTAB_FILE"),
+		Realm:                 os.Getenv("LDAP_REALM"),
+		TLSCAFile:             os.Getenv("LDAP_TLS_CA_FILE"),
+		TLSSkipVerify:         boolEnv("LDAP_TLS_SKIP_VERIFY", false),
+		ManagementDsn:         os.Getenv("DB_MANAGEMENT_DSN"),
+		AdSpyDsn:              os.Getenv("DB_ADSPY_DSN"),
+		PageSize:              pageSize,
+		PollInterval:          durationEnv("POLL_INTERVAL", 5*time.Second),
+		LogLevel:              logLevelEnv("LOG_LEVEL", slog.LevelInfo),
+		AttributeExclude:      listEnv("ATTRIBUTE_EXCLUDE"),
+		PollConfiguration:     boolEnv("POLL_CONFIGURATION", true),
+		PollSchema:            boolEnv("POLL_SCHEMA", true),
+		PollDNSZones:          boolEnv("POLL_DNS_ZONES", false),
+		RetentionDays:         intEnv("RETENTION_DAYS", 0),
+		DeletionSweepInterval: durationEnv("DELETION_SWEEP_INTERVAL", 15*time.Minute),
+		StaleAfter:            durationEnv("STALE_AFTER", 2*time.Minute),
 	}
 }
 

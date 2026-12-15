@@ -19,6 +19,8 @@ import (
 
 func main() {
 	resetDB := flag.Bool("reset-db", false, "Reset database on startup (drops and recreates)")
+	checkDeleted := flag.Bool("check-deleted", false,
+		"Report whether deleted objects are visible to the service account, then exit. Reads from the directory only.")
 	flag.Parse()
 
 	cfg := config.LoadEnvConfig(".env")
@@ -28,6 +30,17 @@ func main() {
 	// is abandoned and its transaction rolled back.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *checkDeleted {
+		ad, err := activedirectory.NewActiveDirectoryInstance(cfg)
+		if err != nil {
+			slog.Error("could not connect to the directory", "error", err)
+			os.Exit(1)
+		}
+		defer ad.Close()
+		ad.DiagnoseDeletedObjects(os.Stdout, ad.BaseDn, cfg.Username)
+		return
+	}
 
 	if err := run(ctx, cfg, *resetDB); err != nil {
 		slog.Error("poller stopped", "error", err)
@@ -94,6 +107,39 @@ func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error
 	slog.Info("adSpy poller initialized - monitoring AD for changes",
 		"domain_controller", ad.DomainControllerFQDN, "naming_contexts", source.NamingContexts, "interval", cfg.PollInterval)
 
-	p := &poller.Poller{Source: source, Store: store, Interval: cfg.PollInterval}
+	// Without read access to Deleted Objects a poll never shows a deletion,
+	// and nothing in the directory says so. Say it here.
+	if ok, err := ad.CanReadDeletedObjects(ad.BaseDn); err != nil {
+		slog.Warn("could not check access to the Deleted Objects container", "error", err)
+	} else if !ok {
+		slog.Warn("the service account cannot read the Deleted Objects container, so deletions are not seen as they happen; "+
+			"they are only noticed by the periodic check for missing objects. Run the poller with -check-deleted for details.",
+			"account", cfg.Username, "check_interval", cfg.DeletionSweepInterval)
+	}
+
+	p := &poller.Poller{
+		Source:        source,
+		Store:         store,
+		Interval:      cfg.PollInterval,
+		SweepInterval: cfg.DeletionSweepInterval,
+		// A fallback for deletions the poll did not see as a tombstone, for
+		// example when the tombstone is outside the base DN.
+		Sweep: func(ctx context.Context) error {
+			startedAt := time.Now()
+			present, err := source.PresentObjects(ctx)
+			if err != nil {
+				return err
+			}
+			result, err := store.MarkMissingDeleted(ctx, present, startedAt)
+			if err != nil {
+				return err
+			}
+			if result.Deleted > 0 || result.Restored > 0 {
+				slog.Info("checked the directory for missing objects",
+					"marked_deleted", result.Deleted, "marked_restored", result.Restored)
+			}
+			return nil
+		},
+	}
 	return p.Run(ctx)
 }
