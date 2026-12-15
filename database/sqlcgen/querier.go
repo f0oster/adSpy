@@ -11,8 +11,10 @@ import (
 )
 
 type Querier interface {
+	// USNs are local to a domain controller, so they are cleared when the poller
+	// starts following a different one.
+	ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) error
 	CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error)
-	GetAttributeSchemaByLDAPName(ctx context.Context, arg GetAttributeSchemaByLDAPNameParams) (pgtype.UUID, error)
 	GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) (GetDomainSyncStateRow, error)
 	GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetObjectByIDRow, error)
 	GetObjectTimeline(ctx context.Context, objectID pgtype.UUID) ([]GetObjectTimelineRow, error)
@@ -21,6 +23,7 @@ type Querier interface {
 	GetVersionChanges(ctx context.Context, arg GetVersionChangesParams) ([]GetVersionChangesRow, error)
 	InsertAttributeChange(ctx context.Context, arg InsertAttributeChangeParams) error
 	InsertDomain(ctx context.Context, arg InsertDomainParams) error
+	InsertPollFailure(ctx context.Context, arg InsertPollFailureParams) error
 	InsertVersion(ctx context.Context, arg InsertVersionParams) error
 	ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error)
 	ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncStateParams) error

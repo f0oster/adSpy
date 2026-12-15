@@ -64,18 +64,7 @@ func (s *Service) CreateSnapshot(obj *activedirectory.ActiveDirectoryObject) (*S
 // CompareSnapshots compares two attribute maps and returns the changes.
 // It wraps the existing diff.FindChanges logic for consistency.
 func (s *Service) CompareSnapshots(oldAttributes, newAttributes map[string][]string) []diff.AttributeChange {
-	// Convert to map[string]interface{} for diff.FindChanges compatibility
-	oldMap := make(map[string]interface{}, len(oldAttributes))
-	for k, v := range oldAttributes {
-		oldMap[k] = v
-	}
-
-	newMap := make(map[string]interface{}, len(newAttributes))
-	for k, v := range newAttributes {
-		newMap[k] = v
-	}
-
-	return diff.FindChanges(oldMap, newMap)
+	return diff.FindChanges(oldAttributes, newAttributes)
 }
 
 // extractObjectType determines the object type from an ActiveDirectoryObject.

@@ -2,8 +2,11 @@ CREATE TABLE Domains (
     domain_id UUID PRIMARY KEY,
     domain_name VARCHAR(255) NOT NULL,
     domain_controller VARCHAR NOT NULL,
-    last_processed_usn BIGINT,
-    highest_usn BIGINT
+    -- Invocation ID of the domain controller the USNs below belong to. It
+    -- changes when the domain controller is restored from a backup.
+    dc_invocation_id UUID,
+    last_processed_usn BIGINT NOT NULL DEFAULT 0,
+    highest_usn BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE TABLE Objects (
@@ -50,6 +53,18 @@ CREATE TABLE AttributeSchemas (
 );
 
 
+-- Objects that could not be processed during a poll. The poller records the
+-- failure and moves on, so one bad object does not block the rest.
+CREATE TABLE PollFailures (
+    failure_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    domain_id UUID NOT NULL,
+    object_id UUID,
+    distinguishedName TEXT NOT NULL,
+    usn_changed BIGINT,
+    error TEXT NOT NULL,
+    occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Foreign key constraints
 ALTER TABLE Objects
 ADD CONSTRAINT fk_objects_domain_id FOREIGN KEY (domain_id) REFERENCES Domains(domain_id);
@@ -63,6 +78,9 @@ ADD CONSTRAINT fk_attribute_changes_schema FOREIGN KEY (attribute_schema_id) REF
 
 ALTER TABLE AttributeSchemas
 ADD CONSTRAINT fk_attribute_schemas_domain_id FOREIGN KEY (domain_id) REFERENCES Domains(domain_id);
+
+ALTER TABLE PollFailures
+ADD CONSTRAINT fk_poll_failures_domain_id FOREIGN KEY (domain_id) REFERENCES Domains(domain_id);
 
 -- Indexes
 CREATE INDEX idx_objects_domain_id ON Objects(domain_id);

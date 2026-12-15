@@ -1,4 +1,4 @@
-package activedirectory
+package ldapconn
 
 import (
 	"crypto/tls"
@@ -14,10 +14,6 @@ import (
 	"github.com/f0oster/gokrb5/keytab"
 	"github.com/go-ldap/ldap/v3"
 )
-
-// TODO: this file duplicates the Kerberos bind in github.com/f0oster/gontsd
-// (kerberos.go and ldap_client.go there), which the web server already uses.
-// Centralize it so the poller and gontsd share one implementation.
 
 // splitPrincipal resolves the Kerberos account name and realm from the
 // configured username. Accepted forms are user@domain, DOMAIN\user and a

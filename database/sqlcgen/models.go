@@ -33,8 +33,9 @@ type Domain struct {
 	DomainID         pgtype.UUID `json:"domain_id"`
 	DomainName       string      `json:"domain_name"`
 	DomainController string      `json:"domain_controller"`
-	LastProcessedUsn pgtype.Int8 `json:"last_processed_usn"`
-	HighestUsn       pgtype.Int8 `json:"highest_usn"`
+	DcInvocationID   pgtype.UUID `json:"dc_invocation_id"`
+	LastProcessedUsn int64       `json:"last_processed_usn"`
+	HighestUsn       int64       `json:"highest_usn"`
 }
 
 type Object struct {
@@ -54,4 +55,14 @@ type Objectversion struct {
 	Timestamp          pgtype.Timestamp `json:"timestamp"`
 	AttributesSnapshot []byte           `json:"attributes_snapshot"`
 	ModifiedBy         pgtype.Text      `json:"modified_by"`
+}
+
+type Pollfailure struct {
+	FailureID         int64            `json:"failure_id"`
+	DomainID          pgtype.UUID      `json:"domain_id"`
+	ObjectID          pgtype.UUID      `json:"object_id"`
+	Distinguishedname string           `json:"distinguishedname"`
+	UsnChanged        pgtype.Int8      `json:"usn_changed"`
+	Error             string           `json:"error"`
+	OccurredAt        pgtype.Timestamp `json:"occurred_at"`
 }

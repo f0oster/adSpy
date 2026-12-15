@@ -102,26 +102,31 @@ func adGuidToRFC4122Uuid(values [][]byte) ([]uuid.UUID, error) {
 
 	result := make([]uuid.UUID, 0, len(values))
 	for i, adGuid := range values {
-		if len(adGuid) != 16 {
-			return nil, fmt.Errorf("invalid GUID at index %d: expected 16 bytes, got %d", i, len(adGuid))
-		}
-
-		rfcBytes := make([]byte, 16)
-		copy(rfcBytes, adGuid)
-
-		rfcBytes[0], rfcBytes[1], rfcBytes[2], rfcBytes[3] = rfcBytes[3], rfcBytes[2], rfcBytes[1], rfcBytes[0]
-		rfcBytes[4], rfcBytes[5] = rfcBytes[5], rfcBytes[4]
-		rfcBytes[6], rfcBytes[7] = rfcBytes[7], rfcBytes[6]
-
-		u, err := uuid.FromBytes(rfcBytes)
+		u, err := ADGuidToUUID(adGuid)
 		if err != nil {
-			return nil, fmt.Errorf("invalid UUID generated from AD GUID at index %d: %w", i, err)
+			return nil, fmt.Errorf("invalid GUID at index %d: %w", i, err)
 		}
-
 		result = append(result, u)
 	}
 
 	return result, nil
+}
+
+// ADGuidToUUID converts one Active Directory GUID, as stored in the directory
+// (first three fields little-endian), to an RFC 4122 UUID.
+func ADGuidToUUID(adGuid []byte) (uuid.UUID, error) {
+	if len(adGuid) != 16 {
+		return uuid.Nil, fmt.Errorf("expected 16 bytes, got %d", len(adGuid))
+	}
+
+	rfcBytes := make([]byte, 16)
+	copy(rfcBytes, adGuid)
+
+	rfcBytes[0], rfcBytes[1], rfcBytes[2], rfcBytes[3] = rfcBytes[3], rfcBytes[2], rfcBytes[1], rfcBytes[0]
+	rfcBytes[4], rfcBytes[5] = rfcBytes[5], rfcBytes[4]
+	rfcBytes[6], rfcBytes[7] = rfcBytes[7], rfcBytes[6]
+
+	return uuid.FromBytes(rfcBytes)
 }
 
 func (t ADGuidFormatter) Normalize(values [][]byte) ([]string, error) {
@@ -221,6 +226,10 @@ func (t ADFiletimeFormatter) Normalize(values [][]byte) ([]string, error) {
 type NTSecurityDescriptorFormatter struct{}
 
 func (t NTSecurityDescriptorFormatter) Interpret(values [][]byte) (interface{}, error) {
+
+	if len(values) == 0 {
+		return nil, fmt.Errorf("nTSecurityDescriptor has no value")
+	}
 
 	ntSecurityDescriptor, err := gontsd.Parse(values[0], nil)
 

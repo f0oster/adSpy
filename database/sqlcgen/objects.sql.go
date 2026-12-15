@@ -11,6 +11,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearObjectUSNs = `-- name: ClearObjectUSNs :exec
+UPDATE Objects
+SET last_processed_usn = NULL
+WHERE domain_id = $1
+`
+
+// USNs are local to a domain controller, so they are cleared when the poller
+// starts following a different one.
+func (q *Queries) ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearObjectUSNs, domainID)
+	return err
+}
+
 const updateLastProcessedUSN = `-- name: UpdateLastProcessedUSN :exec
 UPDATE Objects
 SET last_processed_usn = $1

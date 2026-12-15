@@ -1,4 +1,4 @@
-package activedirectory
+package ldapconn
 
 import "testing"
 

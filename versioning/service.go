@@ -3,8 +3,9 @@ package versioning
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 
 	"f0oster/adspy/activedirectory/schema"
 	"f0oster/adspy/database"
@@ -38,59 +39,56 @@ func NewService(
 	}
 }
 
-// ProcessSnapshots persists a batch of snapshots using versioning logic.
-// It implements a fail-fast batch transaction strategy:
-// - Single transaction for entire batch
-// - Stops on first error and rolls back
-// - All snapshots succeed or all fail together
-func (s *Service) ProcessSnapshots(
-	ctx context.Context,
-	snapshots []*snapshot.Snapshot,
-	domainID uuid.UUID,
-) error {
-	if len(snapshots) == 0 {
-		return nil // Nothing to do
-	}
+// Failure describes a snapshot that could not be applied.
+type Failure struct {
+	Snapshot *snapshot.Snapshot
+	Err      error
+}
 
-	// Begin transaction for entire batch
-	tx, err := s.dbClient.BeginTx(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer s.dbClient.RollbackTx(ctx, tx) // No-op if already committed
+// Apply persists a batch of snapshots inside tx.
+//
+// Each snapshot is applied under its own savepoint. If one fails, its work is
+// rolled back, it is returned as a Failure, and the rest of the batch still
+// goes ahead. An error is returned only when the transaction itself can no
+// longer be used.
+func (s *Service) Apply(ctx context.Context, tx pgx.Tx, snapshots []*snapshot.Snapshot) ([]Failure, error) {
+	var failures []Failure
 
-	// Process each snapshot
-	for i, snap := range snapshots {
-		if err := s.processSnapshot(ctx, tx, snap, domainID); err != nil {
-			// Fail fast - rollback handled by defer
-			return fmt.Errorf("failed to process snapshot %d (DN: %s): %w", i, snap.DN, err)
+	for _, snap := range snapshots {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return failures, fmt.Errorf("failed to create savepoint: %w", err)
+		}
+
+		if err := s.processSnapshot(ctx, savepoint, snap); err != nil {
+			if rollbackErr := savepoint.Rollback(ctx); rollbackErr != nil {
+				return failures, fmt.Errorf("failed to roll back %s: %w", snap.DN, errors.Join(err, rollbackErr))
+			}
+			if ctx.Err() != nil {
+				return failures, ctx.Err()
+			}
+			failures = append(failures, Failure{Snapshot: snap, Err: err})
+			continue
+		}
+
+		if err := savepoint.Commit(ctx); err != nil {
+			return failures, fmt.Errorf("failed to release savepoint for %s: %w", snap.DN, err)
 		}
 	}
 
-	// Commit entire batch
-	if err := s.dbClient.CommitTx(ctx, tx); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	log.Printf("Successfully processed %d snapshots", len(snapshots))
-	return nil
+	return failures, nil
 }
 
 // processSnapshot handles a single snapshot within a transaction.
 // Business logic: Determines whether this is a new object or an update.
-func (s *Service) processSnapshot(
-	ctx context.Context,
-	tx pgx.Tx,
-	snap *snapshot.Snapshot,
-	domainID uuid.UUID,
-) error {
+func (s *Service) processSnapshot(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot) error {
 	// Upsert the object record
 	currentUSN, err := s.dbClient.UpsertObject(
 		ctx, tx,
 		snap.ObjectGUID,
 		snap.ObjectType,
 		snap.DN,
-		domainID,
+		s.domainID,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert object failed: %w", err)
@@ -101,19 +99,20 @@ func (s *Service) processSnapshot(
 		return s.createInitialVersion(ctx, tx, snap)
 	}
 
+	// This exact state has been applied before, for example when a sync is
+	// repeated after an interruption.
+	if *currentUSN == snap.USNChanged {
+		return nil
+	}
+
 	// Existing object - check for changes
 	return s.updateIfChanged(ctx, tx, snap, *currentUSN)
 }
 
 // createInitialVersion creates the first version for a new object.
 // Business logic: New objects always get an initial version.
-func (s *Service) createInitialVersion(
-	ctx context.Context,
-	tx pgx.Tx,
-	snap *snapshot.Snapshot,
-) error {
-	// Marshal attributes to JSON
-	snapshotJSON, err := s.marshalAttributes(snap.Attributes)
+func (s *Service) createInitialVersion(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot) error {
+	snapshotJSON, err := json.Marshal(snap.Attributes)
 	if err != nil {
 		return fmt.Errorf("failed to marshal attributes: %w", err)
 	}
@@ -135,43 +134,33 @@ func (s *Service) createInitialVersion(
 		return fmt.Errorf("failed to update current USN: %w", err)
 	}
 
-	log.Printf("Created new object %s (DN: %s) with USN %d", snap.ObjectGUID, snap.DN, snap.USNChanged)
+	slog.Debug("created object", "object", snap.ObjectGUID, "dn", snap.DN, "usn", snap.USNChanged)
 	return nil
 }
 
 // updateIfChanged checks if the snapshot differs from the previous version.
 // Business logic: Only create a new version if attributes actually changed.
-func (s *Service) updateIfChanged(
-	ctx context.Context,
-	tx pgx.Tx,
-	snap *snapshot.Snapshot,
-	currentUSN int64,
-) error {
+func (s *Service) updateIfChanged(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot, currentUSN int64) error {
 	// Load previous snapshot from database using composite key
 	previousJSON, err := s.dbClient.GetVersionSnapshot(ctx, tx, snap.ObjectGUID, currentUSN)
 	if err != nil {
 		return fmt.Errorf("failed to load previous snapshot: %w", err)
 	}
 
-	// Unmarshal previous attributes
-	previousAttributes, err := s.unmarshalAttributes(previousJSON)
-	if err != nil {
+	var previousAttributes map[string][]string
+	if err := json.Unmarshal(previousJSON, &previousAttributes); err != nil {
 		return fmt.Errorf("failed to unmarshal previous snapshot: %w", err)
 	}
 
 	// Business logic: Compare snapshots to detect changes
-	changes, err := s.detectChanges(previousAttributes, snap.Attributes)
-	if err != nil {
-		return fmt.Errorf("failed to detect changes: %w", err)
-	}
+	changes := s.snapshotService.CompareSnapshots(previousAttributes, snap.Attributes)
 
 	// Business decision: No changes = no new version needed
 	if len(changes) == 0 {
 		return nil
 	}
 
-	// Marshal new snapshot
-	snapshotJSON, err := s.marshalAttributes(snap.Attributes)
+	snapshotJSON, err := json.Marshal(snap.Attributes)
 	if err != nil {
 		return fmt.Errorf("failed to marshal attributes: %w", err)
 	}
@@ -194,91 +183,45 @@ func (s *Service) updateIfChanged(
 	}
 
 	// Record individual attribute changes
+	recorded := 0
 	for _, change := range changes {
-		// Look up attribute schema ID from the schema registry
-		attrSchema, ok := s.schemaRegistry.GetAttributeSchema(change.Name)
-		if !ok {
-			log.Printf("Warning: unknown attribute '%s' - skipping change record", change.Name)
-			continue
+		if err := s.recordChange(ctx, tx, snap, change); err != nil {
+			return err
 		}
-
-		oldJSON, err := json.Marshal(change.Old)
-		if err != nil {
-			return fmt.Errorf("failed to marshal old value for %s: %w", change.Name, err)
-		}
-
-		newJSON, err := json.Marshal(change.New)
-		if err != nil {
-			return fmt.Errorf("failed to marshal new value for %s: %w", change.Name, err)
-		}
-
-		if err := s.dbClient.RecordAttributeChange(
-			ctx, tx,
-			snap.ObjectGUID,
-			snap.USNChanged,
-			attrSchema.ObjectGUID,
-			oldJSON,
-			newJSON,
-			snap.Timestamp,
-		); err != nil {
-			return fmt.Errorf("failed to record attribute change for %s: %w", change.Name, err)
-		}
-
-		log.Printf("Attribute change for %s (DN: %s) - %s: %v -> %v",
-			snap.ObjectGUID, snap.DN, change.Name, change.Old, change.New)
+		recorded++
 	}
 
-	log.Printf("Updated object %s (DN: %s) with %d changes at USN %d", snap.ObjectGUID, snap.DN, len(changes), snap.USNChanged)
+	slog.Debug("updated object", "object", snap.ObjectGUID, "dn", snap.DN, "changes", recorded, "usn", snap.USNChanged)
 	return nil
 }
 
-// detectChanges uses the snapshot service to compare old and new attributes.
-// Returns a list of detected attribute changes.
-func (s *Service) detectChanges(
-	previousAttributes map[string][]string,
-	currentAttributes map[string][]string,
-) ([]diff.AttributeChange, error) {
-	// Use snapshot service for comparison logic
-	changes := s.snapshotService.CompareSnapshots(previousAttributes, currentAttributes)
-	return changes, nil
-}
-
-// marshalAttributes converts attribute map to JSON bytes.
-func (s *Service) marshalAttributes(attributes map[string][]string) ([]byte, error) {
-	return json.Marshal(attributes)
-}
-
-// unmarshalAttributes converts JSON bytes to attribute map.
-// Handles type conversion from map[string]interface{} to map[string][]string.
-func (s *Service) unmarshalAttributes(jsonData []byte) (map[string][]string, error) {
-	var rawAttributes map[string]interface{}
-	if err := json.Unmarshal(jsonData, &rawAttributes); err != nil {
-		return nil, err
+func (s *Service) recordChange(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot, change diff.AttributeChange) error {
+	// Look up attribute schema ID from the schema registry
+	attrSchema, ok := s.schemaRegistry.GetAttributeSchema(change.Name)
+	if !ok {
+		slog.Warn("unknown attribute, skipping change record", "attribute", change.Name, "dn", snap.DN)
+		return nil
 	}
 
-	// Convert to expected map[string][]string format
-	return convertToStringMap(rawAttributes), nil
-}
-
-// convertToStringMap converts a map[string]interface{} to map[string][]string.
-// This handles the type conversion needed after JSON unmarshaling.
-func convertToStringMap(m map[string]interface{}) map[string][]string {
-	result := make(map[string][]string, len(m))
-	for k, v := range m {
-		switch val := v.(type) {
-		case []interface{}:
-			strSlice := make([]string, len(val))
-			for i, item := range val {
-				if s, ok := item.(string); ok {
-					strSlice[i] = s
-				}
-			}
-			result[k] = strSlice
-		case []string:
-			result[k] = val
-		case string:
-			result[k] = []string{val}
-		}
+	oldJSON, err := json.Marshal(change.Old)
+	if err != nil {
+		return fmt.Errorf("failed to marshal old value for %s: %w", change.Name, err)
 	}
-	return result
+	newJSON, err := json.Marshal(change.New)
+	if err != nil {
+		return fmt.Errorf("failed to marshal new value for %s: %w", change.Name, err)
+	}
+
+	if err := s.dbClient.RecordAttributeChange(
+		ctx, tx,
+		snap.ObjectGUID,
+		snap.USNChanged,
+		attrSchema.ObjectGUID,
+		oldJSON,
+		newJSON,
+		snap.Timestamp,
+	); err != nil {
+		return fmt.Errorf("failed to record attribute change for %s: %w", change.Name, err)
+	}
+	return nil
 }

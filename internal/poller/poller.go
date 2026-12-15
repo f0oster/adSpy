@@ -1,0 +1,247 @@
+// Package poller implements the uSNChanged polling loop.
+//
+// The loop follows Microsoft's guidance for uSNChanged synchronisation: read
+// highestCommittedUSN before searching, search for objects changed since the
+// stored cursor, and only then move the cursor to the value read up front.
+// The cursor is stored in the same transaction as the last page of data, so
+// a failure at any point leaves it where it was and the next cycle repeats
+// the search.
+package poller
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"f0oster/adspy/snapshot"
+
+	"github.com/google/uuid"
+)
+
+// Identity identifies the domain controller a USN cursor belongs to. USNs are
+// local to one domain controller, and a domain controller restored from a
+// backup gets a new invocation ID.
+type Identity struct {
+	DCFQDN       string
+	InvocationID uuid.UUID
+}
+
+// Matches reports whether both identities refer to the same directory
+// service instance.
+func (i Identity) Matches(other Identity) bool {
+	return strings.EqualFold(i.DCFQDN, other.DCFQDN) && i.InvocationID == other.InvocationID
+}
+
+// Failure describes an object that could not be read or stored.
+type Failure struct {
+	ObjectGUID uuid.UUID // uuid.Nil when it could not be determined
+	DN         string
+	USN        int64
+	Error      string
+}
+
+// Page is one page of search results, already converted to snapshots.
+type Page struct {
+	Snapshots []*snapshot.Snapshot
+	Failures  []Failure
+}
+
+// SyncState is what the store remembers about a previous run.
+type SyncState struct {
+	Identity Identity
+	Cursor   int64
+}
+
+// Commit is passed with the last page of a cycle. It moves the cursor.
+type Commit struct {
+	Cursor int64
+}
+
+// Source is the directory being polled.
+type Source interface {
+	Identity(ctx context.Context) (Identity, error)
+	HighestCommittedUSN(ctx context.Context) (int64, error)
+	// Changes passes every object whose uSNChanged lies in [fromUSN, toUSN]
+	// to handle, one page at a time.
+	Changes(ctx context.Context, fromUSN, toUSN int64, handle func(Page) error) error
+}
+
+// Store is where snapshots and the cursor are kept.
+type Store interface {
+	SyncState(ctx context.Context) (SyncState, error)
+	// ResetSync records a new domain controller identity and clears the
+	// cursor and every per-object USN.
+	ResetSync(ctx context.Context, identity Identity) error
+	// Heartbeat records that a cycle started and the highest USN seen.
+	Heartbeat(ctx context.Context, highestUSN int64) error
+	// ApplyPage stores one page in a single transaction and returns how many
+	// objects failed. When commit is set, the cursor moves in that same
+	// transaction.
+	ApplyPage(ctx context.Context, page Page, commit *Commit) (failed int, err error)
+}
+
+// Poller runs polling cycles against a Source and writes to a Store.
+type Poller struct {
+	Source   Source
+	Store    Store
+	Interval time.Duration
+	// MaxBackoff caps the delay between cycles after repeated failures.
+	MaxBackoff time.Duration
+
+	loaded   bool
+	identity Identity
+	cursor   int64
+}
+
+// Run polls until ctx is cancelled. A failed cycle is logged and retried with
+// an increasing delay; it never moves the cursor.
+func (p *Poller) Run(ctx context.Context) error {
+	interval := p.Interval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	maxBackoff := p.MaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = time.Minute
+	}
+
+	consecutiveFailures := 0
+	for {
+		delay := interval
+		if err := p.Cycle(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			consecutiveFailures++
+			delay = backoff(interval, maxBackoff, consecutiveFailures)
+			slog.Error("poll cycle failed", "error", err, "consecutive_failures", consecutiveFailures, "retry_in", delay)
+		} else {
+			consecutiveFailures = 0
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+}
+
+func backoff(interval, maxBackoff time.Duration, failures int) time.Duration {
+	delay := interval
+	for i := 0; i < failures && delay < maxBackoff; i++ {
+		delay *= 2
+	}
+	if delay > maxBackoff {
+		delay = maxBackoff
+	}
+	return delay
+}
+
+// Cycle runs one polling cycle.
+func (p *Poller) Cycle(ctx context.Context) error {
+	if err := p.checkIdentity(ctx); err != nil {
+		return err
+	}
+
+	// Read the upper bound before searching. Anything committed after this
+	// point has a higher USN and is picked up by the next cycle.
+	highest, err := p.Source.HighestCommittedUSN(ctx)
+	if err != nil {
+		return fmt.Errorf("reading highest committed USN: %w", err)
+	}
+	if err := p.Store.Heartbeat(ctx, highest); err != nil {
+		return fmt.Errorf("recording heartbeat: %w", err)
+	}
+
+	if highest < p.cursor {
+		slog.Warn("highest committed USN is behind the cursor", "highest", highest, "cursor", p.cursor)
+		return nil
+	}
+	if highest == p.cursor {
+		return nil
+	}
+
+	from := p.cursor + 1
+	objects, failed := 0, 0
+
+	apply := func(page Page, commit *Commit) error {
+		n, err := p.Store.ApplyPage(ctx, page, commit)
+		if err != nil {
+			return fmt.Errorf("storing page: %w", err)
+		}
+		objects += len(page.Snapshots)
+		failed += n + len(page.Failures)
+		return nil
+	}
+
+	// Each page is held back until the next one arrives, so that the last
+	// page can be stored together with the new cursor.
+	var pending *Page
+	err = p.Source.Changes(ctx, from, highest, func(page Page) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if pending != nil {
+			if err := apply(*pending, nil); err != nil {
+				return err
+			}
+		}
+		pending = &page
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("fetching changes for USN %d-%d: %w", from, highest, err)
+	}
+
+	last := Page{}
+	if pending != nil {
+		last = *pending
+	}
+	if err := apply(last, &Commit{Cursor: highest}); err != nil {
+		return err
+	}
+	p.cursor = highest
+
+	if objects > 0 || failed > 0 {
+		slog.Info("processed changes", "from_usn", from, "to_usn", highest, "objects", objects, "failed", failed)
+	}
+	return nil
+}
+
+// checkIdentity makes sure the cursor belongs to the domain controller being
+// polled. If the domain controller is a different one, or was restored from
+// a backup, the cursor is reset and the next search is a full sync.
+func (p *Poller) checkIdentity(ctx context.Context) error {
+	identity, err := p.Source.Identity(ctx)
+	if err != nil {
+		return fmt.Errorf("reading domain controller identity: %w", err)
+	}
+	if p.loaded && identity.Matches(p.identity) {
+		return nil
+	}
+
+	state, err := p.Store.SyncState(ctx)
+	if err != nil {
+		return fmt.Errorf("reading sync state: %w", err)
+	}
+
+	if state.Identity.Matches(identity) {
+		p.cursor = state.Cursor
+		slog.Info("resuming", "domain_controller", identity.DCFQDN, "cursor", p.cursor)
+	} else {
+		slog.Warn("domain controller identity changed, starting a full sync",
+			"stored_dc", state.Identity.DCFQDN, "stored_invocation_id", state.Identity.InvocationID,
+			"dc", identity.DCFQDN, "invocation_id", identity.InvocationID)
+		if err := p.Store.ResetSync(ctx, identity); err != nil {
+			return fmt.Errorf("resetting sync state: %w", err)
+		}
+		p.cursor = 0
+	}
+
+	p.identity = identity
+	p.loaded = true
+	return nil
+}

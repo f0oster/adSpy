@@ -12,26 +12,27 @@ import (
 )
 
 const getDomainSyncState = `-- name: GetDomainSyncState :one
-SELECT domain_controller, last_processed_usn
+SELECT domain_controller, dc_invocation_id, last_processed_usn
 FROM Domains
 WHERE domain_id = $1
 `
 
 type GetDomainSyncStateRow struct {
 	DomainController string      `json:"domain_controller"`
-	LastProcessedUsn pgtype.Int8 `json:"last_processed_usn"`
+	DcInvocationID   pgtype.UUID `json:"dc_invocation_id"`
+	LastProcessedUsn int64       `json:"last_processed_usn"`
 }
 
 func (q *Queries) GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) (GetDomainSyncStateRow, error) {
 	row := q.db.QueryRow(ctx, getDomainSyncState, domainID)
 	var i GetDomainSyncStateRow
-	err := row.Scan(&i.DomainController, &i.LastProcessedUsn)
+	err := row.Scan(&i.DomainController, &i.DcInvocationID, &i.LastProcessedUsn)
 	return i, err
 }
 
 const insertDomain = `-- name: InsertDomain :exec
-INSERT INTO Domains (domain_id, domain_name, domain_controller, highest_usn, last_processed_usn)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO Domains (domain_id, domain_name, domain_controller, dc_invocation_id)
+VALUES ($1, $2, $3, $4)
 ON CONFLICT (domain_id) DO NOTHING
 `
 
@@ -39,8 +40,7 @@ type InsertDomainParams struct {
 	DomainID         pgtype.UUID `json:"domain_id"`
 	DomainName       string      `json:"domain_name"`
 	DomainController string      `json:"domain_controller"`
-	HighestUsn       pgtype.Int8 `json:"highest_usn"`
-	LastProcessedUsn pgtype.Int8 `json:"last_processed_usn"`
+	DcInvocationID   pgtype.UUID `json:"dc_invocation_id"`
 }
 
 func (q *Queries) InsertDomain(ctx context.Context, arg InsertDomainParams) error {
@@ -48,23 +48,27 @@ func (q *Queries) InsertDomain(ctx context.Context, arg InsertDomainParams) erro
 		arg.DomainID,
 		arg.DomainName,
 		arg.DomainController,
-		arg.HighestUsn,
-		arg.LastProcessedUsn,
+		arg.DcInvocationID,
 	)
 	return err
 }
 
 const resetDomainSyncState = `-- name: ResetDomainSyncState :exec
-UPDATE Domains SET domain_controller = $1, last_processed_usn = 0 WHERE domain_id = $2
+UPDATE Domains
+SET domain_controller = $1,
+    dc_invocation_id = $2,
+    last_processed_usn = 0
+WHERE domain_id = $3
 `
 
 type ResetDomainSyncStateParams struct {
 	DomainController string      `json:"domain_controller"`
+	DcInvocationID   pgtype.UUID `json:"dc_invocation_id"`
 	DomainID         pgtype.UUID `json:"domain_id"`
 }
 
 func (q *Queries) ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncStateParams) error {
-	_, err := q.db.Exec(ctx, resetDomainSyncState, arg.DomainController, arg.DomainID)
+	_, err := q.db.Exec(ctx, resetDomainSyncState, arg.DomainController, arg.DcInvocationID, arg.DomainID)
 	return err
 }
 
@@ -73,7 +77,7 @@ UPDATE Domains SET highest_usn = $1 WHERE domain_id = $2
 `
 
 type UpdateDomainHighestUSNParams struct {
-	HighestUsn pgtype.Int8 `json:"highest_usn"`
+	HighestUsn int64       `json:"highest_usn"`
 	DomainID   pgtype.UUID `json:"domain_id"`
 }
 
@@ -87,7 +91,7 @@ UPDATE Domains SET last_processed_usn = $1 WHERE domain_id = $2
 `
 
 type UpdateDomainLastProcessedUSNParams struct {
-	LastProcessedUsn pgtype.Int8 `json:"last_processed_usn"`
+	LastProcessedUsn int64       `json:"last_processed_usn"`
 	DomainID         pgtype.UUID `json:"domain_id"`
 }
 

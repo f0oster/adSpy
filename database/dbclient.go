@@ -18,6 +18,11 @@ type DBClient struct {
 	queries *sqlcgen.Queries
 }
 
+// Pool returns the underlying connection pool.
+func (r *DBClient) Pool() *pgxpool.Pool {
+	return r.pool
+}
+
 func NewDBClient(pool *pgxpool.Pool) *DBClient {
 	return &DBClient{
 		pool:    pool,
@@ -135,21 +140,6 @@ func (r *DBClient) RecordAttributeChange(
 	return nil
 }
 
-func (r *DBClient) GetAttributeSchemaByLDAPName(
-	ctx context.Context,
-	domainID uuid.UUID,
-	ldapDisplayName string,
-) (*uuid.UUID, error) {
-	schemaGUID, err := r.queries.GetAttributeSchemaByLDAPName(ctx, sqlcgen.GetAttributeSchemaByLDAPNameParams{
-		DomainID:        uuidToPgtype(domainID),
-		LdapDisplayName: ldapDisplayName,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("get attribute schema by LDAP name query failed: %w", err)
-	}
-	return pgtypeToUUID(schemaGUID), nil
-}
-
 func (r *DBClient) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -170,127 +160,10 @@ func (r *DBClient) RollbackTx(ctx context.Context, tx pgx.Tx) error {
 	return tx.Rollback(ctx)
 }
 
-func (r *DBClient) InsertDomain(
-	ctx context.Context,
-	domainID uuid.UUID,
-	domainName string,
-	domainController string,
-	highestUSN int64,
-) error {
-	err := r.queries.InsertDomain(ctx, sqlcgen.InsertDomainParams{
-		DomainID:         uuidToPgtype(domainID),
-		DomainName:       domainName,
-		DomainController: domainController,
-		HighestUsn:       pgtype.Int8{Int64: highestUSN, Valid: true},
-		LastProcessedUsn: pgtype.Int8{Int64: 0, Valid: true},
-	})
-	if err != nil {
-		return fmt.Errorf("insert domain failed: %w", err)
-	}
-	return nil
-}
-
-func (r *DBClient) UpsertAttributeSchema(
-	ctx context.Context,
-	objectGUID uuid.UUID,
-	domainID uuid.UUID,
-	ldapDisplayName string,
-	attributeName string,
-	attributeID string,
-	attributeSyntax string,
-	omSyntax string,
-	syntaxName string,
-	isSingleValued bool,
-) error {
-	err := r.queries.UpsertAttributeSchema(ctx, sqlcgen.UpsertAttributeSchemaParams{
-		ObjectGuid:      uuidToPgtype(objectGUID),
-		DomainID:        uuidToPgtype(domainID),
-		LdapDisplayName: ldapDisplayName,
-		AttributeName:   attributeName,
-		AttributeID:     attributeID,
-		AttributeSyntax: attributeSyntax,
-		OmSyntax:        omSyntax,
-		SyntaxName:      pgtype.Text{String: syntaxName, Valid: syntaxName != ""},
-		IsSingleValued:  isSingleValued,
-	})
-	if err != nil {
-		return fmt.Errorf("upsert attribute schema failed: %w", err)
-	}
-	return nil
-}
-
-// GetDomainSyncState returns the domain controller the stored USN belongs to
-// and the highest USN that has been processed from it.
-func (r *DBClient) GetDomainSyncState(
-	ctx context.Context,
-	domainID uuid.UUID,
-) (domainController string, lastProcessedUSN int64, err error) {
-	row, err := r.queries.GetDomainSyncState(ctx, uuidToPgtype(domainID))
-	if err != nil {
-		return "", 0, fmt.Errorf("get domain sync state failed: %w", err)
-	}
-	return row.DomainController, row.LastProcessedUsn.Int64, nil
-}
-
-// ResetDomainSyncState records a new domain controller for the domain and
-// clears the processed USN, since USNs are local to each domain controller.
-func (r *DBClient) ResetDomainSyncState(
-	ctx context.Context,
-	domainID uuid.UUID,
-	domainController string,
-) error {
-	err := r.queries.ResetDomainSyncState(ctx, sqlcgen.ResetDomainSyncStateParams{
-		DomainController: domainController,
-		DomainID:         uuidToPgtype(domainID),
-	})
-	if err != nil {
-		return fmt.Errorf("reset domain sync state failed: %w", err)
-	}
-	return nil
-}
-
-func (r *DBClient) UpdateDomainLastProcessedUSN(
-	ctx context.Context,
-	domainID uuid.UUID,
-	lastProcessedUSN int64,
-) error {
-	err := r.queries.UpdateDomainLastProcessedUSN(ctx, sqlcgen.UpdateDomainLastProcessedUSNParams{
-		DomainID:         uuidToPgtype(domainID),
-		LastProcessedUsn: pgtype.Int8{Int64: lastProcessedUSN, Valid: true},
-	})
-	if err != nil {
-		return fmt.Errorf("update domain last processed USN failed: %w", err)
-	}
-	return nil
-}
-
-func (r *DBClient) UpdateDomainHighestUSN(
-	ctx context.Context,
-	domainID uuid.UUID,
-	highestUSN int64,
-) error {
-	err := r.queries.UpdateDomainHighestUSN(ctx, sqlcgen.UpdateDomainHighestUSNParams{
-		DomainID:   uuidToPgtype(domainID),
-		HighestUsn: pgtype.Int8{Int64: highestUSN, Valid: true},
-	})
-	if err != nil {
-		return fmt.Errorf("update domain highest USN failed: %w", err)
-	}
-	return nil
-}
-
 // Helper functions for UUID conversion
 
 func uuidToPgtype(id uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: true}
-}
-
-func pgtypeToUUID(id pgtype.UUID) *uuid.UUID {
-	if !id.Valid {
-		return nil
-	}
-	result := uuid.UUID(id.Bytes)
-	return &result
 }
 
 func pgtypeToInt64(val pgtype.Int8) *int64 {

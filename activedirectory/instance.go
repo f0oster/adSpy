@@ -1,226 +1,230 @@
 package activedirectory
 
 import (
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 
+	"f0oster/adspy/activedirectory/ldaphelpers"
 	"f0oster/adspy/activedirectory/schema"
+	"f0oster/adspy/activedirectory/transformers"
 	"f0oster/adspy/config"
+	"f0oster/adspy/internal/ldapconn"
 
-	"github.com/f0oster/gokrb5/gssapi"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/google/uuid"
 )
 
-// TODO: Separate related functionality into their own files
-// TODO: Separate exported types (ie: PesistableADObject?) to a model package
-func NewActiveDirectoryInstance(config config.ADSpyConfiguration) (*ActiveDirectoryInstance, error) {
+// NewActiveDirectoryInstance connects to the domain controller, reads its
+// rootDSE and loads the attribute schema.
+func NewActiveDirectoryInstance(cfg config.ADSpyConfiguration) (*ActiveDirectoryInstance, error) {
+	client, err := ldapconn.Dial(ldapconn.Config{
+		DCFQDN:     cfg.DcFQDN,
+		Username:   cfg.Username,
+		Realm:      cfg.Realm,
+		Password:   cfg.Password,
+		KeytabFile: cfg.KeytabFile,
+		CAFile:     cfg.TLSCAFile,
+		SkipVerify: cfg.TLSSkipVerify,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to the Active Directory domain: %w", err)
+	}
 
 	ad := &ActiveDirectoryInstance{
-		BaseDn:               config.BaseDN,
-		DomainControllerFQDN: config.DcFQDN,
-		PageSize:             config.PageSize,
+		BaseDn:               cfg.BaseDN,
+		DomainControllerFQDN: cfg.DcFQDN,
+		PageSize:             cfg.PageSize,
 		SchemaRegistry:       schema.NewSchemaRegistry(),
+		client:               client,
 	}
 
-	ok := ad.connect(config)
-
-	if !ok {
-		return nil, fmt.Errorf("failed to connect to the Active Directory Domain")
+	if err := ad.loadRootDSE(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("failed to read rootDSE: %w", err)
 	}
-
-	err := ad.loadSchema()
-
-	if err != nil {
+	if err := ad.loadSchema(); err != nil {
+		client.Close()
 		return nil, fmt.Errorf("failed to load schema: %w", err)
 	}
 
 	// Initialize parser after schema is loaded
 	ad.parser = NewParser(ad.SchemaRegistry)
 
-	err = ad.fetchDomainGUID()
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch DomainGUID: %w", err)
+	if err := ad.fetchDomainGUID(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("failed to fetch domain GUID: %w", err)
 	}
 
 	return ad, nil
-
 }
 
-// Connect to the Active Directory Domain Controller
-//
-// The connection is LDAPS, authenticated with a Kerberos SASL/GSSAPI bind
-// that is tied to the TLS channel (RFC 5929 tls-server-end-point).
-func (ad *ActiveDirectoryInstance) connect(cfg config.ADSpyConfiguration) bool {
-	caFile, tlsSkipVerify := cfg.TLSCAFile, cfg.TLSSkipVerify
-
-	user, realm, err := splitPrincipal(cfg.Username, cfg.Realm)
-	if err != nil {
-		log.Printf("Invalid LDAP username: %v\n", err)
-		return false
-	}
-
-	krb5Client, err := newKerberosClient(user, realm, cfg.Password, cfg.KeytabFile, ad.DomainControllerFQDN)
-	if err != nil {
-		log.Printf("Failed to set up Kerberos: %v\n", err)
-		return false
-	}
-	if err := krb5Client.Login(); err != nil {
-		log.Printf("Failed to obtain a Kerberos TGT for %s@%s: %v\n", user, realm, err)
-		return false
-	}
-	// The tickets are only needed for the bind.
-	defer krb5Client.Destroy()
-
-	if tlsSkipVerify {
-		log.Printf("WARNING: LDAPS certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)\n")
-	}
-	tlsConfig, err := newTLSConfig(ad.DomainControllerFQDN, caFile, tlsSkipVerify)
-	if err != nil {
-		log.Printf("Failed to set up TLS: %v\n", err)
-		return false
-	}
-
-	bindString := fmt.Sprintf("ldaps://%s:636", ad.DomainControllerFQDN)
-	ad.ldapConnection, err = ldap.DialURL(bindString, ldap.DialWithTLSConfig(tlsConfig))
-	if err != nil {
-		log.Printf("Failed to connect to LDAP server: %v\n", err)
-		return false
-	}
-
-	tlsState, ok := ad.ldapConnection.TLSConnectionState()
-	if !ok {
-		ad.ldapConnection.Close()
-		log.Printf("Failed to read the TLS state of the LDAP connection\n")
-		return false
-	}
-	channelBindings, err := gssapi.NewTLSChannelBindingsFromState(&tlsState)
-	if err != nil {
-		ad.ldapConnection.Close()
-		log.Printf("Failed to build TLS channel bindings: %v\n", err)
-		return false
-	}
-
-	gssClient := &gssapiClient{krb5Client: krb5Client, bindings: channelBindings}
-	err = ad.ldapConnection.GSSAPIBind(gssClient, "ldap/"+ad.DomainControllerFQDN, "")
-	if err != nil {
-		ad.ldapConnection.Close()
-		log.Printf("Failed to bind to LDAP server: %v\n", err)
-		return false
-	}
-
-	res, err := ad.ldapConnection.WhoAmI(nil)
-	if err != nil {
-		ad.ldapConnection.Close()
-		log.Printf("Failed to call WhoAmI(): %s\n", err)
-		return false
-	}
-	fmt.Printf("Authenticated to %s as %s\n", bindString, res.AuthzID)
-
-	return true
+// Close closes the LDAP connection.
+func (ad *ActiveDirectoryInstance) Close() {
+	ad.client.Close()
 }
 
-// Load AttributeSchema data dynamically from the Schema partition
-func (ad *ActiveDirectoryInstance) loadSchema() error {
-
-	schemaBaseDN := "CN=Schema,CN=Configuration," + ad.BaseDn
-
-	attributesRequest := ldap.NewSearchRequest(
-		schemaBaseDN,
-		ldap.ScopeWholeSubtree,
-		ldap.NeverDerefAliases,
-		0, 0, false,
-		"(objectClass=attributeSchema)", // Searching for attributeSchema
-		[]string{"objectGUID", "cn", "lDAPDisplayName", "attributeID", "attributeSyntax", "oMSyntax", "isSingleValued"},
-		nil, // no control
-	)
-
-	// Perform paged search for attributes
-	attributesResults, err := ad.ldapConnection.SearchWithPaging(attributesRequest, ad.PageSize)
-	if err != nil {
-		return fmt.Errorf("failed to search for attributes: %v", err)
-	}
-
-	// Process the objectAttributes and store schema data
-	for _, entry := range attributesResults.Entries {
-		objectGUIDBytes := entry.GetRawAttributeValue("objectGUID")
-		objectGUID, err := uuid.FromBytes(objectGUIDBytes)
-		if err != nil {
-			return fmt.Errorf("failed to parse objectGUID: %v", err)
-		}
-
-		attributeName := entry.GetAttributeValue("cn")
-		ldapDisplayName := entry.GetAttributeValue("lDAPDisplayName")
-		attributeID := entry.GetAttributeValue("attributeID")
-		attributeSyntax := entry.GetAttributeValue("attributeSyntax")
-		oMSyntax := entry.GetAttributeValue("oMSyntax")
-		isSingleValued := entry.GetAttributeValue("isSingleValued")
-
-		if isSingleValued != "TRUE" && isSingleValued != "FALSE" {
-			return fmt.Errorf("invalid isSingleValued value: %q", isSingleValued)
-		}
-		singleValued := isSingleValued == "TRUE"
-
-		attributeFieldType, err := ad.SchemaRegistry.Lookup(attributeSyntax, oMSyntax, ldapDisplayName)
-
-		if err != nil {
-			return fmt.Errorf("error mapping schema to types: %v", err)
-		}
-
-		schemaEntry := schema.AttributeSchema{
-			ObjectGUID:              objectGUID,
-			AttributeName:           attributeName,
-			AttributeLDAPName:       ldapDisplayName,
-			AttributeID:             attributeID,
-			AttributeSyntax:         attributeSyntax,
-			AttributeOMSyntax:       oMSyntax,
-			AttributeFieldType:      *attributeFieldType,
-			AttributeIsSingleValued: singleValued,
-		}
-		// fmt.Printf("Adding type: %s\n", ldapDisplayName) // for debugging
-		ad.SchemaRegistry.RegisterAttributeSchema(&schemaEntry)
-	}
-
-	return nil
+// ConnectionGeneration increases each time the LDAP connection is
+// re-established.
+func (ad *ActiveDirectoryInstance) ConnectionGeneration() int {
+	return ad.client.Generation()
 }
 
-// fetch the highest committed USN from the target domain controller
-func (ad *ActiveDirectoryInstance) FetchHighestUSN() error {
-	highestCommittedUsnSearchRequest := ldap.NewSearchRequest(
+// readRootDSE returns the rootDSE entry with the requested attributes.
+func (ad *ActiveDirectoryInstance) readRootDSE(attributes ...string) (*ldap.Entry, error) {
+	req := ldap.NewSearchRequest(
 		"", // Root DSE
 		ldap.ScopeBaseObject,
 		ldap.NeverDerefAliases,
 		0, 0, false,
 		"(objectClass=*)",
-		[]string{"highestCommittedUSN"},
+		attributes,
 		nil,
 	)
-
-	highestCommittedUsnSearchResults, err := ad.ldapConnection.Search(highestCommittedUsnSearchRequest)
+	res, err := ad.client.Search(req)
 	if err != nil {
-		return fmt.Errorf("failed to fetch highestCommittedUSN from Root DSE: %v", err)
+		return nil, err
+	}
+	if len(res.Entries) == 0 {
+		return nil, errors.New("rootDSE search returned no entry")
+	}
+	return res.Entries[0], nil
+}
+
+// loadRootDSE reads the naming contexts the domain controller hosts. The
+// schema and configuration partitions hang off the forest root, so their
+// names cannot be derived from the configured base DN.
+func (ad *ActiveDirectoryInstance) loadRootDSE() error {
+	entry, err := ad.readRootDSE(
+		"defaultNamingContext", "schemaNamingContext", "configurationNamingContext",
+		"namingContexts", "dsServiceName",
+	)
+	if err != nil {
+		return err
 	}
 
-	// Check if the attribute was found
-	if len(highestCommittedUsnSearchResults.Entries) > 0 {
-		entry := highestCommittedUsnSearchResults.Entries[0].GetAttributeValue("highestCommittedUSN")
-		ad.HighestCommittedUSN, err = strconv.ParseInt(entry, 10, 64)
-		if err != nil {
-			return fmt.Errorf("error converting highestCommittedUSN to int: %v", err)
-		}
-		fmt.Printf("Highest Committed USN: %d\n", ad.HighestCommittedUSN)
-	} else {
-		return fmt.Errorf("highestCommittedUSN not found in the Root DSE: %s", ad.BaseDn)
+	ad.RootDSE = RootDSE{
+		DefaultNamingContext:       entry.GetAttributeValue("defaultNamingContext"),
+		SchemaNamingContext:        entry.GetAttributeValue("schemaNamingContext"),
+		ConfigurationNamingContext: entry.GetAttributeValue("configurationNamingContext"),
+		NamingContexts:             entry.GetAttributeValues("namingContexts"),
+		DSServiceName:              entry.GetAttributeValue("dsServiceName"),
 	}
-
+	if ad.RootDSE.DefaultNamingContext == "" || ad.RootDSE.SchemaNamingContext == "" {
+		return errors.New("rootDSE did not return defaultNamingContext and schemaNamingContext")
+	}
 	return nil
 }
 
+// loadSchema loads attributeSchema objects from the schema partition into
+// the registry. It can be called again to pick up schema changes.
+func (ad *ActiveDirectoryInstance) loadSchema() error {
+	req := ldap.NewSearchRequest(
+		ad.RootDSE.SchemaNamingContext,
+		ldap.ScopeWholeSubtree,
+		ldap.NeverDerefAliases,
+		0, 0, false,
+		"(objectClass=attributeSchema)",
+		[]string{"objectGUID", "cn", "lDAPDisplayName", "attributeID", "attributeSyntax", "oMSyntax", "isSingleValued"},
+		nil,
+	)
+
+	return ad.searchPaged(req, func(entries []*ldap.Entry) error {
+		for _, entry := range entries {
+			if err := ad.registerAttributeSchema(entry); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (ad *ActiveDirectoryInstance) registerAttributeSchema(entry *ldap.Entry) error {
+	objectGUID, err := uuid.FromBytes(entry.GetRawAttributeValue("objectGUID"))
+	if err != nil {
+		return fmt.Errorf("failed to parse objectGUID of %s: %w", entry.DN, err)
+	}
+
+	ldapDisplayName := entry.GetAttributeValue("lDAPDisplayName")
+	attributeSyntax := entry.GetAttributeValue("attributeSyntax")
+	oMSyntax := entry.GetAttributeValue("oMSyntax")
+	isSingleValued := entry.GetAttributeValue("isSingleValued")
+
+	if isSingleValued != "TRUE" && isSingleValued != "FALSE" {
+		return fmt.Errorf("invalid isSingleValued value for %s: %q", ldapDisplayName, isSingleValued)
+	}
+
+	fieldType, err := ad.SchemaRegistry.Lookup(attributeSyntax, oMSyntax, ldapDisplayName)
+	if err != nil {
+		return fmt.Errorf("error mapping schema to types: %w", err)
+	}
+
+	ad.SchemaRegistry.RegisterAttributeSchema(&schema.AttributeSchema{
+		ObjectGUID:              objectGUID,
+		AttributeName:           entry.GetAttributeValue("cn"),
+		AttributeLDAPName:       ldapDisplayName,
+		AttributeID:             entry.GetAttributeValue("attributeID"),
+		AttributeSyntax:         attributeSyntax,
+		AttributeOMSyntax:       oMSyntax,
+		AttributeFieldType:      *fieldType,
+		AttributeIsSingleValued: isSingleValued == "TRUE",
+	})
+	return nil
+}
+
+// FetchHighestUSN returns the highest committed USN of the domain controller.
+func (ad *ActiveDirectoryInstance) FetchHighestUSN() (int64, error) {
+	entry, err := ad.readRootDSE("highestCommittedUSN")
+	if err != nil {
+		return 0, fmt.Errorf("failed to fetch highestCommittedUSN from rootDSE: %w", err)
+	}
+	value := entry.GetAttributeValue("highestCommittedUSN")
+	if value == "" {
+		return 0, errors.New("highestCommittedUSN not found in rootDSE")
+	}
+	usn, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("error converting highestCommittedUSN %q: %w", value, err)
+	}
+	return usn, nil
+}
+
+// FetchInvocationID returns the invocation ID of the domain controller's
+// directory service. It changes when the domain controller is restored from
+// a backup, which invalidates USNs recorded before the restore.
+func (ad *ActiveDirectoryInstance) FetchInvocationID() (uuid.UUID, error) {
+	if ad.RootDSE.DSServiceName == "" {
+		return uuid.Nil, errors.New("rootDSE did not return dsServiceName")
+	}
+	req := ldap.NewSearchRequest(
+		ad.RootDSE.DSServiceName,
+		ldap.ScopeBaseObject,
+		ldap.NeverDerefAliases,
+		0, 0, false,
+		"(objectClass=*)",
+		[]string{"invocationId"},
+		nil,
+	)
+	res, err := ad.client.Search(req)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("failed to read invocationId: %w", err)
+	}
+	if len(res.Entries) == 0 {
+		return uuid.Nil, fmt.Errorf("no entry found for %s", ad.RootDSE.DSServiceName)
+	}
+	id, err := transformers.ADGuidToUUID(res.Entries[0].GetRawAttributeValue("invocationId"))
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("failed to parse invocationId: %w", err)
+	}
+	return id, nil
+}
+
+// fetchDomainGUID reads the objectGUID of the domain's naming context head,
+// which identifies the domain in the database.
 func (ad *ActiveDirectoryInstance) fetchDomainGUID() error {
-	domainGUIDSearchRequest := ldap.NewSearchRequest(
-		ad.BaseDn,
+	req := ldap.NewSearchRequest(
+		ad.RootDSE.DefaultNamingContext,
 		ldap.ScopeBaseObject,
 		ldap.NeverDerefAliases,
 		0, 0, false,
@@ -228,20 +232,24 @@ func (ad *ActiveDirectoryInstance) fetchDomainGUID() error {
 		[]string{"objectGUID"},
 		nil,
 	)
-
-	domainGUIDSearchResults, err := ad.ldapConnection.Search(domainGUIDSearchRequest)
+	res, err := ad.client.Search(req)
 	if err != nil {
-		return fmt.Errorf("failed to fetch domainGUID from Root DSE: %v", err)
+		return fmt.Errorf("failed to read %s: %w", ad.RootDSE.DefaultNamingContext, err)
+	}
+	if len(res.Entries) == 0 {
+		return fmt.Errorf("no entry found for %s", ad.RootDSE.DefaultNamingContext)
 	}
 
-	adObject, err := ad.parser.parseEntry(domainGUIDSearchResults.Entries[0])
+	adObject, err := ad.parser.parseEntry(res.Entries[0])
 	if err != nil {
-		return fmt.Errorf("failed to fetch domain DN object details from Root DSE: %v", err)
+		return fmt.Errorf("failed to parse %s: %w", ad.RootDSE.DefaultNamingContext, err)
+	}
+	if adObject.ObjectGUID == uuid.Nil {
+		return fmt.Errorf("%s has no objectGUID", ad.RootDSE.DefaultNamingContext)
 	}
 
 	ad.DomainId = adObject.ObjectGUID
-	fmt.Printf("Domain GUID: %s", adObject.ObjectGUID.String())
-
+	slog.Info("resolved domain", "naming_context", ad.RootDSE.DefaultNamingContext, "guid", adObject.ObjectGUID.String())
 	return nil
 }
 
@@ -253,53 +261,73 @@ const (
 	sdFlagDACL  int32 = 0x4
 )
 
-// perform a paged LDAP query and callback per page
-func (ad *ActiveDirectoryInstance) ForEachLDAPPage(
-	filter string, pageSize uint32, pageHandlerCallback func(adInstance *ActiveDirectoryInstance, entries []*ldap.Entry) error,
+// SearchChanges finds the objects under baseDN, live or deleted, whose
+// uSNChanged lies in [fromUSN, toUSN], and passes them to handle one page at
+// a time. Every attribute is requested.
+func (ad *ActiveDirectoryInstance) SearchChanges(
+	baseDN string, fromUSN, toUSN int64, handle func(entries []*ldap.Entry) error,
 ) error {
-
-	log.Println("LDAPFilter:", filter)
+	filter := ldaphelpers.And(
+		ldaphelpers.Or(
+			ldaphelpers.Eq("objectCategory", "*"), // Live objects
+			ldaphelpers.Eq("isDeleted", "TRUE"),   // Deleted objects
+		),
+		ldaphelpers.Ge("uSNChanged", fromUSN),
+		ldaphelpers.Le("uSNChanged", toUSN),
+	).String()
+	slog.Debug("searching for changes", "base", baseDN, "filter", filter)
 
 	// Request the owner, group and DACL parts of nTSecurityDescriptor. Leaving
 	// the flags at zero asks for the SACL as well, which needs
 	// SeSecurityPrivilege; without it AD omits the whole attribute.
 	sdFlagsControl := ldap.NewControlMicrosoftSDFlags()
 	sdFlagsControl.ControlValue = sdFlagOwner | sdFlagGroup | sdFlagDACL
-	pageControl := ldap.NewControlPaging(pageSize)
-	showDeletedControl := ldap.NewControlMicrosoftShowDeleted()
-	pageRequest := ldap.NewSearchRequest(
-		ad.BaseDn,
+
+	req := ldap.NewSearchRequest(
+		baseDN,
 		ldap.ScopeWholeSubtree,
 		ldap.NeverDerefAliases,
 		0, 0, false,
 		filter,
-		// []string{"memberOf", "objectGUID", "userPrincipalName", "objectCategory"},
 		[]string{}, // Fetch all attributes
-		[]ldap.Control{pageControl, sdFlagsControl, showDeletedControl},
+		[]ldap.Control{sdFlagsControl, ldap.NewControlMicrosoftShowDeleted()},
 	)
+	return ad.searchPaged(req, handle)
+}
+
+// searchPaged runs req with the paged results control and passes each page
+// of entries to handle. A connection lost part-way fails the whole search,
+// because a paging cookie does not survive a reconnect.
+func (ad *ActiveDirectoryInstance) searchPaged(req *ldap.SearchRequest, handle func(entries []*ldap.Entry) error) error {
+	pageSize := ad.PageSize
+	if pageSize == 0 {
+		pageSize = 1000
+	}
+	pageControl := ldap.NewControlPaging(pageSize)
+	req.Controls = append(req.Controls, pageControl)
 
 	for {
-		searchResults, err := ad.ldapConnection.Search(pageRequest)
+		res, err := ad.client.Search(req)
 		if err != nil {
 			return fmt.Errorf("LDAP search failed: %w", err)
 		}
 
-		// Process the current page of entries
-		if err := pageHandlerCallback(ad, searchResults.Entries); err != nil {
-			return fmt.Errorf("processing page failed: %w", err)
+		if err := handle(res.Entries); err != nil {
+			return err
 		}
 
-		// Check if there's a next page
-		pagingControl := searchResults.Controls[0].(*ldap.ControlPaging)
-		if pagingControl.Cookie == nil || len(pagingControl.Cookie) == 0 {
-			break // No more pages
+		returned, ok := ldap.FindControl(res.Controls, ldap.ControlTypePaging).(*ldap.ControlPaging)
+		if !ok || len(returned.Cookie) == 0 {
+			return nil // No more pages
 		}
-		pageControl.SetCookie(pagingControl.Cookie)
+		pageControl.SetCookie(returned.Cookie)
 	}
-
-	return nil
 }
 
+// ParseEntries converts LDAP entries to ActiveDirectoryObjects.
+func (ad *ActiveDirectoryInstance) ParseEntries(entries []*ldap.Entry) []*ParseResult {
+	return ad.parser.ParseEntries(entries)
+}
 
 func (obj *ActiveDirectoryObject) GetNormalizedAttribute(attrName string) (string, bool) {
 	attr, ok := obj.AttributeValues[attrName]
@@ -312,5 +340,3 @@ func (obj *ActiveDirectoryObject) GetNormalizedAttribute(attrName string) (strin
 	}
 	return val, true
 }
-
-

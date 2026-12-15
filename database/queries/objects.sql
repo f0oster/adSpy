@@ -12,3 +12,10 @@ RETURNING last_processed_usn;
 UPDATE Objects
 SET last_processed_usn = $1
 WHERE object_id = $2;
+
+-- name: ClearObjectUSNs :exec
+-- USNs are local to a domain controller, so they are cleared when the poller
+-- starts following a different one.
+UPDATE Objects
+SET last_processed_usn = NULL
+WHERE domain_id = $1;
