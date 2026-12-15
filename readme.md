@@ -20,6 +20,20 @@ The tool monitors Active Directory for object-level changes, snapshots those cha
 
 **Web** (`cmd/web`) - Frontend for viewing AD object diffs/change history. It also queries AD so that permission changes show account and attribute names rather than raw SIDs and GUIDs.
 
+## Web Interface
+
+- **Changes** is the start page: a feed of what changed, newest first, grouped by day. It can be filtered by object, attribute, object type, kind of change and time range, and it adds new changes as they arrive.
+- **Objects** lists every object adSpy has recorded, with search and filters for object type and directory partition.
+- **An object's page** shows its version history beside the selected version. Each kind of change is shown in the way that suits it:
+  - single values as old and new
+  - lists such as group members as what was added and removed
+  - permissions as the access entries that were added, removed, modified or reordered, with the full list before and after available alongside
+  - a first-seen, deleted or restored version with the object's attributes at that point
+- Attributes the directory maintains itself, such as `uSNChanged` and `whenChanged`, are recorded but kept in a collapsed section. Every version can also show all of its attributes, changed or not.
+- The top bar shows whether the poller is keeping up. A banner appears when it has stopped, or when objects could not be recorded.
+
+Every page has its own address, so a filtered feed, an object or a single version can be bookmarked or shared. `#/dn/<distinguished name>` goes to an object by name.
+
 ## Long-Term Goals
 
 - Correlate changes back to the security principal that performed them
@@ -92,7 +106,7 @@ These settings are optional and shown with their defaults:
 - Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the object's history.
 - The first sync records every object as a `baseline` version. Objects first seen afterwards are `created`. Later versions are `modified`, or `moved` when the distinguished name changed.
 - A deleted object stays in adSpy with its history, marked as deleted. See [Deleted objects](#deleted-objects).
-- An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest.
+- An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest. The web UI lists these under `#/failures` and links to the page when there are recent ones.
 
 ### Deleted objects
 
@@ -117,6 +131,8 @@ The web server answers `GET /healthz` with 200 when it can reach the database, f
 
 There are no database migrations yet. After pulling a change to `database/schema.sql`, run the poller once with `-reset-db`. This deletes the recorded history.
 
+The change that added deletion tracking altered the schema, so a database created before it needs this.
+
 ### LDAP authentication
 
 The poller and the web server both connect to the domain controller over LDAPS and authenticate with Kerberos, using channel binding. You can supply either a password or a keytab for the service account.
@@ -136,6 +152,23 @@ go run ./cmd/gen-types
 # Frontend
 cd web/frontend && bun install && bun run check && bun run build
 ```
+
+### Generating test changes
+
+`scripts/Generate-TestChanges.ps1` makes many harmless changes to existing users in a lab directory, so there is something to look at. Run it on a domain controller, or anywhere with the ActiveDirectory PowerShell module:
+
+```powershell
+# See what it would change
+.\Generate-TestChanges.ps1 -SearchBase 'OU=Staff,DC=example,DC=com' -WhatIf
+
+# 20 rounds of 50 users, and membership changes on a test group
+.\Generate-TestChanges.ps1 -SearchBase 'OU=Staff,DC=example,DC=com' -Rounds 20 -UsersPerRound 50 -Group 'adSpy Test Group'
+
+# Put the original values back
+.\Generate-TestChanges.ps1 -RevertFrom .\adspy-test-backup-<timestamp>.csv
+```
+
+It changes descriptive attributes only (description, title, department, company, office, telephone number) and skips protected accounts. The original values are saved to a CSV file before the first change.
 
 ## Running with Docker
 
