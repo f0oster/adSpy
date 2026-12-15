@@ -20,6 +20,20 @@ The tool monitors Active Directory for object-level changes, snapshots those cha
 
 **Web** (`cmd/web`) - Frontend for viewing AD object diffs/change history. It also queries AD so that permission changes show account and attribute names rather than raw SIDs and GUIDs.
 
+## Web Interface
+
+- **Changes** is the start page: a feed of what changed, newest first, grouped by day. It can be filtered by object, attribute, object type, kind of change and time range, and it adds new changes as they arrive.
+- **Objects** lists every object adSpy has recorded, with search and filters for object type and directory partition.
+- **An object's page** shows its version history beside the selected version. Each kind of change is shown in the way that suits it:
+  - single values as old and new
+  - lists such as group members as what was added and removed
+  - permissions as the access entries that were added, removed, modified or reordered, with the full list before and after available alongside
+  - a first-seen, deleted or restored version with the object's attributes at that point
+- Attributes the directory maintains itself, such as `uSNChanged` and `whenChanged`, are recorded but kept in a collapsed section. Every version can also show all of its attributes, changed or not.
+- The top bar shows whether the poller is keeping up. A banner appears when it has stopped, or when objects could not be recorded.
+
+Every page has its own address, so a filtered feed, an object or a single version can be bookmarked or shared. `#/dn/<distinguished name>` goes to an object by name.
+
 ## Long-Term Goals
 
 - Correlate changes back to the security principal that performed them
@@ -71,9 +85,90 @@ LDAP_TLS_CA_FILE="/path/to/ca.pem"            # CA that issued the DC's LDAPS ce
 LDAP_TLS_SKIP_VERIFY=false                    # skip certificate checks (lab use only)
 ```
 
+These settings are optional and shown with their defaults:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `POLL_INTERVAL` | `5s` | Delay between poll cycles. |
+| `LDAP_PAGESIZE` | `1000` | Objects fetched and stored per page. |
+| `POLL_CONFIGURATION` | `true` | Also poll the Configuration partition (sites, services, and so on). |
+| `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when it changes. |
+| `POLL_DNS_ZONES` | `false` | Also poll the DNS application partitions. DNS records change often, so this is off by default. |
+| `ATTRIBUTE_EXCLUDE` | empty | Comma-separated attributes to leave out of snapshots and diffs, for example `lastLogonTimestamp,logonCount`. |
+| `DELETION_SWEEP_INTERVAL` | `15m` | How often to list the directory and look for objects that are gone. `0` turns it off. See [Deleted objects](#deleted-objects). |
+| `RETENTION_DAYS` | `0` | Delete versions older than this many days. `0` keeps everything. The latest version of each object is always kept. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `STALE_AFTER` | `2m` | Web UI only. How long without a poll before the UI warns that the data may be out of date. |
+
+### What gets recorded
+
+- The poller follows one domain controller. It stores the last USN it processed together with the data, so it can be stopped and restarted without missing changes. If you point it at a different domain controller, or the domain controller is restored from a backup, it runs a full sync again.
+- Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the object's history.
+- The first sync records every object as a `baseline` version. Objects first seen afterwards are `created`. Later versions are `modified`, or `moved` when the distinguished name changed.
+- A deleted object stays in adSpy with its history, marked as deleted. See [Deleted objects](#deleted-objects).
+- An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest. The web UI lists these under `#/failures` and links to the page when there are recent ones.
+
+### Deleted objects
+
+adSpy notices a deletion in one of two ways:
+
+- **From the tombstone.** When the service account can read the Deleted Objects container (see [Service Account Permissions](#service-account-permissions)), the poll sees the object's tombstone and records a `deleted` version with the time it happened. This is the way to run adSpy.
+- **By checking what is still there.** As a fallback, every `DELETION_SWEEP_INTERVAL` the poller lists the GUID of every object and marks the ones it knows but can no longer find. This catches objects whose tombstone was never seen, for example because `LDAP_BASEDN` is an OU and the tombstone sits outside it. The deletion time is then only known to within the interval, and an object moved out of `LDAP_BASEDN` looks the same as a deleted one.
+
+A restored object is recorded as `restored`.
+
+The poller logs a warning at startup when the service account cannot read the Deleted Objects container. To see exactly what the account can and cannot see, run the poller with `-check-deleted`. It only reads from the directory, prints a report and exits:
+
+```bash
+docker compose -f docker/docker-compose.yml run --rm --no-deps poller -check-deleted
+```
+
+### Health
+
+The web server answers `GET /healthz` with 200 when it can reach the database, for container and load balancer checks. `GET /api/health` reports when the poller last ran and how far behind it is.
+
+### Upgrading
+
+There are no database migrations yet. After pulling a change to `database/schema.sql`, run the poller once with `-reset-db`. This deletes the recorded history.
+
+The change that added deletion tracking altered the schema, so a database created before it needs this.
+
 ### LDAP authentication
 
 The poller and the web server both connect to the domain controller over LDAPS and authenticate with Kerberos, using channel binding. You can supply either a password or a keytab for the service account.
+
+## Development
+
+```bash
+# Tests. The ones that need PostgreSQL are skipped unless this is set.
+TEST_DATABASE_DSN=postgres://postgres:example@localhost:5432/postgres go test ./...
+
+# After changing database/schema.sql or database/queries/*.sql
+sqlc generate
+
+# After changing an API response type in web/api
+go run ./cmd/gen-types
+
+# Frontend
+cd web/frontend && bun install && bun run check && bun run build
+```
+
+### Generating test changes
+
+`scripts/Generate-TestChanges.ps1` makes many harmless changes to existing users in a lab directory, so there is something to look at. Run it on a domain controller, or anywhere with the ActiveDirectory PowerShell module:
+
+```powershell
+# See what it would change
+.\Generate-TestChanges.ps1 -SearchBase 'OU=Staff,DC=example,DC=com' -WhatIf
+
+# 20 rounds of 50 users, and membership changes on a test group
+.\Generate-TestChanges.ps1 -SearchBase 'OU=Staff,DC=example,DC=com' -Rounds 20 -UsersPerRound 50 -Group 'adSpy Test Group'
+
+# Put the original values back
+.\Generate-TestChanges.ps1 -RevertFrom .\adspy-test-backup-<timestamp>.csv
+```
+
+It changes descriptive attributes only (description, title, department, company, office, telephone number) and skips protected accounts. The original values are saved to a CSV file before the first change.
 
 ## Running with Docker
 

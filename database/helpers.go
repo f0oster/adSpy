@@ -12,6 +12,11 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+// SchemaSQL returns the statements that create the adSpy schema.
+func SchemaSQL() string {
+	return schemaSQL
+}
+
 // for dev convenience until I have a better way to handle database creation/deletion/migrations
 func ResetDatabase(ctx context.Context, managementDsn string, adSpyDsn string) {
 

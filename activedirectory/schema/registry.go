@@ -80,8 +80,9 @@ func (r *SchemaRegistry) registerSchemaSyntax() {
 	r.Register("2.5.5.9", "2", reflect.TypeOf(int(0)), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Integer")
 	r.Register("2.5.5.9", "10", reflect.TypeOf(int(0)), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Enumeration")
 
-	// Large Integer (as int64)
-	r.Register("2.5.5.16", "65", reflect.TypeOf((*time.Time)(nil)), transformers.ADFiletimeFormatter{}, transformers.ADFiletimeFormatter{}, "Large Integer (FILETIME)")
+	// Large Integer. A plain 64-bit number unless the attribute is known to
+	// hold a time or an interval; see registerAttributeOverrides.
+	r.Register("2.5.5.16", "65", reflect.TypeOf(int64(0)), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Large Integer")
 
 	// String representations
 	r.Register("2.5.5.13", "127", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Presentation Address")
@@ -111,20 +112,60 @@ func (r *SchemaRegistry) registerSchemaSyntax() {
 
 }
 
-func (r *SchemaRegistry) registerAttributeOverrides() {
-	r.OverrideAttribute("uSNCreated", &AttributeFieldType{
-		GoType:      reflect.TypeOf(int64(0)),
-		SyntaxName:  "Large Integer",
-		Interpreter: transformers.SimpleStringFormatter{},
-		Normalizer:  transformers.SimpleStringFormatter{},
-	})
+// filetimeAttributes are the Large Integer attributes that hold a point in
+// time as a FILETIME.
+var filetimeAttributes = []string{
+	"accountExpires",
+	"badPasswordTime",
+	"creationTime",
+	"lastLogoff",
+	"lastLogon",
+	"lastLogonTimestamp",
+	"lastSetTime",
+	"lockoutTime",
+	"ms-Mcs-AdmPwdExpirationTime",
+	"msDS-ApproximateLastLogonTimeStamp",
+	"msDS-Cached-Membership-Time-Stamp",
+	"msDS-LastFailedInteractiveLogonTime",
+	"msDS-LastSuccessfulInteractiveLogonTime",
+	"msDS-UserPasswordExpiryTimeComputed",
+	"msLAPS-PasswordExpirationTime",
+	"priorSetTime",
+	"pwdLastSet",
+}
 
-	r.OverrideAttribute("uSNChanged", &AttributeFieldType{
-		GoType:      reflect.TypeOf(int64(0)),
-		SyntaxName:  "Large Integer",
-		Interpreter: transformers.SimpleStringFormatter{},
-		Normalizer:  transformers.SimpleStringFormatter{},
-	})
+// intervalAttributes are the Large Integer attributes that hold a length of
+// time as a negative count of 100-nanosecond intervals.
+var intervalAttributes = []string{
+	"forceLogoff",
+	"lockOutObservationWindow",
+	"lockoutDuration",
+	"maxPwdAge",
+	"minPwdAge",
+	"msDS-LockoutDuration",
+	"msDS-LockoutObservationWindow",
+	"msDS-MaximumPasswordAge",
+	"msDS-MinimumPasswordAge",
+}
+
+func (r *SchemaRegistry) registerAttributeOverrides() {
+	for _, name := range filetimeAttributes {
+		r.OverrideAttribute(name, &AttributeFieldType{
+			GoType:      reflect.TypeOf((*time.Time)(nil)),
+			SyntaxName:  "Large Integer (FILETIME)",
+			Interpreter: transformers.ADFiletimeFormatter{},
+			Normalizer:  transformers.ADFiletimeFormatter{},
+		})
+	}
+
+	for _, name := range intervalAttributes {
+		r.OverrideAttribute(name, &AttributeFieldType{
+			GoType:      reflect.TypeOf(int64(0)),
+			SyntaxName:  "Large Integer (interval)",
+			Interpreter: transformers.ADIntervalFormatter{},
+			Normalizer:  transformers.ADIntervalFormatter{},
+		})
+	}
 
 	r.OverrideAttribute("objectGUID", &AttributeFieldType{
 		GoType:      reflect.TypeOf([]uuid.UUID{}),

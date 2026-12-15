@@ -1,10 +1,8 @@
 -- name: InsertAttributeChange :exec
 INSERT INTO AttributeChanges (
-    object_id,
-    usn_changed,
-    attribute_schema_id,
-    old_value,
-    new_value,
-    timestamp
+    version_id, attribute_schema_id, old_value, new_value, added_values, removed_values
 )
-VALUES ($1, $2, $3, $4, $5, $6);
+VALUES (
+    sqlc.arg(version_id), sqlc.arg(attribute_schema_id), sqlc.arg(old_value), sqlc.arg(new_value),
+    sqlc.arg(added_values), sqlc.arg(removed_values)
+);

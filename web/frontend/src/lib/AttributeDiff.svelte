@@ -2,31 +2,38 @@
     import { fetchVersionChanges } from './api';
     import SecurityDescriptorDiff from './SecurityDescriptorDiff.svelte';
     import MultiValueDiff from './MultiValueDiff.svelte';
+    import ValueText from './ValueText.svelte';
     import type { AttributeChange } from './types';
-    import { formatValue, isSecurityDescriptor, getBase64Value, shouldShowAsMultiValued, getErrorMessage } from './utils';
+    import { isSecurityDescriptor, getBase64Value, getErrorMessage, isTechnicalAttribute, attributeLabel } from './utils';
 
     interface Props {
-        objectId: string;
-        usn: number;
+        versionId: number;
     }
 
-    let { objectId, usn }: Props = $props();
+    let { versionId }: Props = $props();
 
     let changes: AttributeChange[] = $state([]);
     let loading = $state(true);
     let error: string | null = $state(null);
 
+    // Attributes the directory maintains itself change with nearly every
+    // version. They are kept out of the way, below the ones a person changed.
+    let technical = $derived(changes.filter((c) => isTechnicalAttribute(c.attribute)));
+    let main = $derived(changes.filter((c) => !isTechnicalAttribute(c.attribute)));
+    // Each kind of value is shown in the way that suits it.
+    let descriptors = $derived(main.filter((c) => isSecurityDescriptor(c.attribute)));
+    let lists = $derived(main.filter((c) => !isSecurityDescriptor(c.attribute) && !c.is_single_valued));
+    let scalars = $derived(main.filter((c) => !isSecurityDescriptor(c.attribute) && c.is_single_valued));
+
     $effect(() => {
-        if (objectId && usn) {
-            loadChanges(objectId, usn);
-        }
+        loadChanges(versionId);
     });
 
-    async function loadChanges(objId: string, usnVal: number) {
+    async function loadChanges(id: number) {
         loading = true;
         error = null;
         try {
-            changes = await fetchVersionChanges(objId, usnVal);
+            changes = await fetchVersionChanges(id);
         } catch (e) {
             error = getErrorMessage(e);
             changes = [];
@@ -36,159 +43,97 @@
     }
 </script>
 
-<div class="attribute-diff">
-    {#if loading}
-        <div class="loading">Loading changes...</div>
-    {:else if error}
-        <div class="error">{error}</div>
-    {:else if changes.length === 0}
-        <div class="empty">No attribute changes recorded</div>
+{#snippet values(list: string[] | undefined, decoded: string[] | undefined)}
+    {#if !list || list.length === 0}
+        <span class="none">(none)</span>
     {:else}
-        <table class="changes-table">
-            <thead>
-                <tr>
-                    <th>Attribute</th>
-                    <th>Old Value</th>
-                    <th></th>
-                    <th>New Value</th>
-                </tr>
-            </thead>
-            <tbody>
-                {#each changes as change}
-                    <tr class="change-row">
-                        <td class="attr-name">{change.attribute}</td>
-                        {#if isSecurityDescriptor(change.attribute)}
-                            <td colspan="3" class="special-cell">
-                                <SecurityDescriptorDiff
-                                    oldValue={getBase64Value(change.old_value)}
-                                    newValue={getBase64Value(change.new_value)}
-                                />
-                            </td>
-                        {:else if shouldShowAsMultiValued(change)}
-                            <td colspan="3" class="special-cell">
-                                <MultiValueDiff
-                                    oldValue={change.old_value}
-                                    newValue={change.new_value}
-                                />
-                            </td>
-                        {:else}
-                            <td class="old-value">
-                                <pre>{formatValue(change.old_value)}</pre>
-                            </td>
-                            <td class="arrow">→</td>
-                            <td class="new-value">
-                                <pre>{formatValue(change.new_value)}</pre>
-                            </td>
-                        {/if}
-                    </tr>
-                {/each}
-            </tbody>
-        </table>
+        {#each list as value, i}
+            <div>
+                <ValueText {value} />
+                {#if decoded?.[i]}
+                    <div class="decoded">{decoded[i]}</div>
+                {/if}
+            </div>
+        {/each}
     {/if}
-</div>
+{/snippet}
 
-<style>
-    .attribute-diff {
-        width: 100%;
-        padding: 1.5rem;
-    }
+{#snippet row(change: AttributeChange)}
+    {@const label = attributeLabel(change.attribute)}
+    <div class="diff-row">
+        <div class="attr">
+            {#if label}
+                <strong>{label}</strong>
+                <code>{change.attribute}</code>
+            {:else}
+                <strong class="mono">{change.attribute}</strong>
+            {/if}
+        </div>
+        <div class="old">
+            <span class="sr-only">Old value: </span>
+            <!-- A list records what was removed and added, not all of it. -->
+            {@render values(change.is_single_valued ? change.old_value : change.removed, change.is_single_valued ? change.old_decoded : undefined)}
+        </div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="new">
+            <span class="sr-only">New value: </span>
+            {@render values(change.is_single_valued ? change.new_value : change.added, change.is_single_valued ? change.new_decoded : undefined)}
+        </div>
+    </div>
+{/snippet}
 
-    .loading, .error, .empty {
-        padding: 2rem;
-        text-align: center;
-        color: var(--text-muted);
-        font-size: 0.95rem;
-    }
+{#if loading}
+    <div class="empty">Loading changes...</div>
+{:else if error}
+    <div class="empty error">{error}</div>
+{:else if changes.length === 0}
+    <div class="empty"><strong>No attribute changes recorded</strong>Nothing was stored as changed in this version.</div>
+{:else}
+    {#each descriptors as change (change.attribute)}
+        <SecurityDescriptorDiff oldValue={getBase64Value(change.old_value)} newValue={getBase64Value(change.new_value)} />
+    {/each}
 
-    .error {
-        color: var(--diff-remove);
-    }
+    {#if scalars.length > 0}
+        <section class="panel">
+            <div class="panel-head">
+                <h3>Attribute changes</h3>
+                <span class="tag">{scalars.length} {scalars.length === 1 ? 'attribute' : 'attributes'}</span>
+            </div>
+            <div class="panel-body">
+                {#each scalars as change (change.attribute)}
+                    {@render row(change)}
+                {/each}
+            </div>
+        </section>
+    {/if}
 
-    .changes-table {
-        width: 100%;
-        border-collapse: separate;
-        border-spacing: 0;
-        font-size: 0.9rem;
-    }
+    {#each lists as change (change.attribute)}
+        <MultiValueDiff name={change.attribute} added={change.added ?? []} removed={change.removed ?? []} />
+    {/each}
 
-    .changes-table th {
-        text-align: left;
-        padding: 0.875rem 1rem;
-        background: var(--bg-surface);
-        color: var(--text-muted);
-        font-weight: 500;
-        text-transform: uppercase;
-        font-size: 0.7rem;
-        letter-spacing: 0.08em;
-    }
+    {#if main.length === 0}
+        <p class="notice">
+            <strong>Nothing a person would set changed.</strong> Only attributes the directory maintains itself
+            are different in this version.
+        </p>
+    {/if}
 
-    .changes-table th:first-child {
-        border-radius: 6px 0 0 0;
-    }
-
-    .changes-table th:last-child {
-        border-radius: 0 6px 0 0;
-    }
-
-    .changes-table td {
-        padding: 1rem;
-        vertical-align: top;
-        background: var(--bg-elevated);
-    }
-
-    .changes-table tbody tr {
-        transition: background 0.15s ease;
-    }
-
-    .changes-table tbody tr:nth-child(even) td {
-        background: var(--bg-surface);
-    }
-
-    .attr-name {
-        font-family: 'JetBrains Mono', monospace;
-        color: var(--accent-primary);
-        white-space: nowrap;
-        font-weight: 500;
-        font-size: 0.85rem;
-    }
-
-    .old-value, .new-value {
-        width: 40%;
-    }
-
-    .old-value pre {
-        color: var(--diff-remove);
-        margin: 0;
-        white-space: pre-wrap;
-        word-break: break-all;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.85rem;
-        line-height: 1.5;
-    }
-
-    .new-value pre {
-        color: var(--diff-add);
-        margin: 0;
-        white-space: pre-wrap;
-        word-break: break-all;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.85rem;
-        line-height: 1.5;
-    }
-
-    .arrow {
-        color: var(--text-muted);
-        text-align: center;
-        width: 40px;
-        font-size: 1rem;
-    }
-
-    .special-cell {
-        background: var(--bg-base);
-        padding: 0;
-    }
-
-    .change-row:hover td {
-        background: var(--bg-hover);
-    }
-</style>
+    {#if technical.length > 0}
+        <section class="panel">
+            <details class="disclosure fold" open={main.length === 0}>
+                <summary>
+                    <div class="grow">
+                        <h3>Technical metadata</h3>
+                        <p class="small muted">Attributes the directory maintains itself</p>
+                    </div>
+                    <span class="tag">{technical.length} {technical.length === 1 ? 'attribute' : 'attributes'}</span>
+                </summary>
+                <div class="panel-body">
+                    {#each technical as change (change.attribute)}
+                        {@render row(change)}
+                    {/each}
+                </div>
+            </details>
+        </section>
+    {/if}
+{/if}

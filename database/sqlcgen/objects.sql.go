@@ -11,48 +11,120 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const updateLastProcessedUSN = `-- name: UpdateLastProcessedUSN :exec
+const clearObjectUSNs = `-- name: ClearObjectUSNs :exec
+UPDATE Objects
+SET last_processed_usn = NULL
+WHERE domain_id = $1
+`
+
+// USNs are local to a domain controller, so they are cleared when the poller
+// starts following a different one.
+func (q *Queries) ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearObjectUSNs, domainID)
+	return err
+}
+
+const getObjectState = `-- name: GetObjectState :one
+SELECT distinguishedName, object_type, last_processed_usn, current_version_id, deleted_at
+FROM Objects
+WHERE object_id = $1
+FOR UPDATE
+`
+
+type GetObjectStateRow struct {
+	Distinguishedname string             `json:"distinguishedname"`
+	ObjectType        string             `json:"object_type"`
+	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
+	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+}
+
+func (q *Queries) GetObjectState(ctx context.Context, objectID pgtype.UUID) (GetObjectStateRow, error) {
+	row := q.db.QueryRow(ctx, getObjectState, objectID)
+	var i GetObjectStateRow
+	err := row.Scan(
+		&i.Distinguishedname,
+		&i.ObjectType,
+		&i.LastProcessedUsn,
+		&i.CurrentVersionID,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const insertObject = `-- name: InsertObject :exec
+INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id, deleted_at)
+VALUES (
+    $1, $2, $3,
+    $4, $5, $6
+)
+`
+
+type InsertObjectParams struct {
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	DistinguishedName string             `json:"distinguished_name"`
+	NamingContext     string             `json:"naming_context"`
+	DomainID          pgtype.UUID        `json:"domain_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+}
+
+func (q *Queries) InsertObject(ctx context.Context, arg InsertObjectParams) error {
+	_, err := q.db.Exec(ctx, insertObject,
+		arg.ObjectID,
+		arg.ObjectType,
+		arg.DistinguishedName,
+		arg.NamingContext,
+		arg.DomainID,
+		arg.DeletedAt,
+	)
+	return err
+}
+
+const updateObjectUSN = `-- name: UpdateObjectUSN :exec
 UPDATE Objects
 SET last_processed_usn = $1
 WHERE object_id = $2
 `
 
-type UpdateLastProcessedUSNParams struct {
+type UpdateObjectUSNParams struct {
 	LastProcessedUsn pgtype.Int8 `json:"last_processed_usn"`
 	ObjectID         pgtype.UUID `json:"object_id"`
 }
 
-func (q *Queries) UpdateLastProcessedUSN(ctx context.Context, arg UpdateLastProcessedUSNParams) error {
-	_, err := q.db.Exec(ctx, updateLastProcessedUSN, arg.LastProcessedUsn, arg.ObjectID)
+func (q *Queries) UpdateObjectUSN(ctx context.Context, arg UpdateObjectUSNParams) error {
+	_, err := q.db.Exec(ctx, updateObjectUSN, arg.LastProcessedUsn, arg.ObjectID)
 	return err
 }
 
-const upsertObject = `-- name: UpsertObject :one
-INSERT INTO Objects (object_id, object_type, distinguishedName, domain_id)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (object_id)
-DO UPDATE SET
-    updated_at = NOW(),
-    distinguishedName = EXCLUDED.distinguishedName,
-    object_type = EXCLUDED.object_type
-RETURNING last_processed_usn
+const updateObjectVersion = `-- name: UpdateObjectVersion :exec
+UPDATE Objects
+SET object_type = $1,
+    distinguishedName = $2,
+    last_processed_usn = $3,
+    current_version_id = $4,
+    deleted_at = $5,
+    updated_at = now()
+WHERE object_id = $6
 `
 
-type UpsertObjectParams struct {
-	ObjectID          pgtype.UUID `json:"object_id"`
-	ObjectType        string      `json:"object_type"`
-	Distinguishedname string      `json:"distinguishedname"`
-	DomainID          pgtype.UUID `json:"domain_id"`
+type UpdateObjectVersionParams struct {
+	ObjectType        string             `json:"object_type"`
+	DistinguishedName string             `json:"distinguished_name"`
+	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
+	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
 }
 
-func (q *Queries) UpsertObject(ctx context.Context, arg UpsertObjectParams) (pgtype.Int8, error) {
-	row := q.db.QueryRow(ctx, upsertObject,
-		arg.ObjectID,
+func (q *Queries) UpdateObjectVersion(ctx context.Context, arg UpdateObjectVersionParams) error {
+	_, err := q.db.Exec(ctx, updateObjectVersion,
 		arg.ObjectType,
-		arg.Distinguishedname,
-		arg.DomainID,
+		arg.DistinguishedName,
+		arg.LastProcessedUsn,
+		arg.CurrentVersionID,
+		arg.DeletedAt,
+		arg.ObjectID,
 	)
-	var last_processed_usn pgtype.Int8
-	err := row.Scan(&last_processed_usn)
-	return last_processed_usn, err
+	return err
 }

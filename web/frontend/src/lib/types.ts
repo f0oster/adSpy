@@ -1,86 +1,49 @@
-// API response types
+// The API types are generated from the Go structs the server sends; see
+// api-types.gen.ts. This file gives some of them the names the components
+// use and adds the types that exist only in the frontend.
 
-export interface ADObject {
-  id: string;
-  dn: string;
-  type: string;
-  guid: string;
-}
-
-export interface ObjectsResponse {
-  objects: ADObject[];
-  total: number;
-}
-
-export interface TimelineEntry {
-  usn_changed: number;
-  timestamp: string;
-  modified_by?: string;
-}
-
-export interface AttributeChange {
-  attribute: string;
-  old_value: unknown;
-  new_value: unknown;
-  is_single_valued: boolean;
-}
-
-export interface SIDInfo {
-  raw: string;
-  resolved_name?: string;
-}
-
-export interface ACE {
-  type_name?: string;
-  type_code?: number;
-  flags?: string[];
-  sid?: SIDInfo;
-  mask?: number;
-  mask_flags?: string[];
-  object_type_guid?: string;
-  inherited_object_type_guid?: string;
-}
-
-export type ACEStatusType = 'added' | 'removed' | 'moved' | 'unchanged';
-
-export interface ACEState {
-  position: number;
-  status: ACEStatusType;
-  ace?: ACE;
-  moved_to?: number;
-  moved_from?: number;
-}
-
-export interface ACLDiff {
-  old_aces?: ACEState[];
-  new_aces?: ACEState[];
-}
-
-export interface SDDiffResponse {
-  has_changes: boolean;
-  owner_changed?: boolean;
-  group_changed?: boolean;
-  control_flags_changed?: boolean;
-  old_owner?: SIDInfo;
-  new_owner?: SIDInfo;
-  old_group?: SIDInfo;
-  new_group?: SIDInfo;
-  old_control_flags?: number;
-  new_control_flags?: number;
-  dacl_diff?: ACLDiff;
-}
+export type {
+  ADObject,
+  ObjectList as ObjectsResponse,
+  Version as TimelineEntry,
+  Timeline as TimelineResponse,
+  PollGap,
+  AttributeChange,
+  SnapshotAttribute,
+  VersionDetail,
+  Feed,
+  FeedItem,
+  Health,
+  NamingContext,
+  PollFailure,
+  ObjectSummary,
+  ChangeType,
+  SDDiff as SDDiffResponse,
+  SDView,
+  SIDInfo,
+  ACEInfoDTO as ACE,
+  ACEStateDTO as ACEState,
+  ACLDiffDTO as ACLDiff,
+  ACEStatusType,
+} from './api-types.gen';
 
 export interface FetchObjectsParams {
   type?: string;
   search?: string;
+  namingContext?: string;
   limit?: number;
   offset?: number;
 }
 
-// Shared component types
-export interface ChangeCounts {
-  added: number;
-  removed: number;
-  moved: number;
-  unchanged: number;
+export interface FetchChangesParams {
+  /** Part of the object's name or distinguished name. */
+  search?: string;
+  attribute?: string;
+  type?: string;
+  changeType?: string;
+  /** RFC 3339 times. */
+  since?: string;
+  until?: string;
+  limit?: number;
+  offset?: number;
 }

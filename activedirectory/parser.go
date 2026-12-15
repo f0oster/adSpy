@@ -5,7 +5,7 @@ import (
 	"f0oster/adspy/activedirectory/schema"
 	"f0oster/adspy/activedirectory/schema/accessors"
 	"fmt"
-	"log"
+	"log/slog"
 
 	"github.com/f0oster/gontsd"
 	"github.com/go-ldap/ldap/v3"
@@ -66,7 +66,7 @@ func (p *Parser) parseEntry(entry *ldap.Entry) (*ActiveDirectoryObject, error) {
 	for _, attr := range entry.Attributes {
 		attributeSchema, ok := p.schemaRegistry.GetAttributeSchema(attr.Name)
 		if !ok {
-			log.Printf("Skipping parsing for unknown attribute: %s\n", attr.Name)
+			slog.Debug("skipping unknown attribute", "attribute", attr.Name, "dn", entry.DN)
 			continue
 		}
 
@@ -91,21 +91,24 @@ func (p *Parser) parseEntry(entry *ldap.Entry) (*ActiveDirectoryObject, error) {
 		if attr.Name == "objectGUID" {
 			objectGUID, err = accessors.FirstAs[uuid.UUID](*parsedAttr.InterpretedValue)
 			if err != nil {
-				return nil, fmt.Errorf("type assertion failed: expected uuid.UUID, got %T", err)
+				return nil, fmt.Errorf("failed to read objectGUID: %w", err)
 			}
 		}
 
-		if attr.Name == "nTSecurityDescriptor" {
-			if len(attr.ByteValues) > 0 {
-				nTSecurityDescriptor, err = gontsd.Parse(parsedAttr.LDAPByteValue[0], nil)
-				if err != nil {
-					// security descriptor parsing is not critical at this stage as the parser is incomplete
-					log.Printf("failed to parse nTSecurityDescriptor for DN %s: %v\n", entry.DN, err)
-				}
+		if attr.Name == "nTSecurityDescriptor" && len(attr.ByteValues) > 0 {
+			nTSecurityDescriptor, err = gontsd.Parse(attr.ByteValues[0], nil)
+			if err != nil {
+				// A descriptor that cannot be parsed is still stored in its
+				// raw form, so this does not fail the object.
+				slog.Debug("failed to parse nTSecurityDescriptor", "dn", entry.DN, "error", err)
 			}
 		}
 
 		objectAttributes[attr.Name] = parsedAttr
+	}
+
+	if objectGUID == uuid.Nil {
+		return nil, fmt.Errorf("entry has no objectGUID")
 	}
 
 	return &ActiveDirectoryObject{

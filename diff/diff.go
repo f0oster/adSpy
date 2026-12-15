@@ -1,54 +1,58 @@
 package diff
 
-// FindChanges compares two attribute snapshots and returns a list of changes
-func FindChanges(prev, curr map[string]interface{}) []AttributeChange {
+import (
+	"slices"
+	"sort"
+)
+
+// FindChanges compares two attribute snapshots and returns the attributes
+// that differ, ordered by name. singleValued reports whether an attribute
+// holds at most one value; all other attributes are compared as sets, so a
+// change in the order of their values is not a change.
+func FindChanges(prev, curr map[string][]string, singleValued func(name string) bool) []AttributeChange {
+	names := make(map[string]struct{}, len(prev)+len(curr))
+	for name := range prev {
+		names[name] = struct{}{}
+	}
+	for name := range curr {
+		names[name] = struct{}{}
+	}
+
 	var changes []AttributeChange
+	for name := range names {
+		oldVal, newVal := prev[name], curr[name]
 
-	// Detect changed or added attributes
-	for k, newVal := range curr {
-		oldVal, exists := prev[k]
-		if !exists || !compareAsStringOrSlice(oldVal, newVal) {
-			changes = append(changes, AttributeChange{
-				Name: k,
-				Old:  oldVal,
-				New:  newVal,
-			})
+		if singleValued(name) {
+			if !slices.Equal(oldVal, newVal) {
+				changes = append(changes, AttributeChange{Name: name, Old: oldVal, New: newVal})
+			}
+			continue
+		}
+
+		added, removed := setDifference(newVal, oldVal), setDifference(oldVal, newVal)
+		if len(added) > 0 || len(removed) > 0 {
+			changes = append(changes, AttributeChange{Name: name, MultiValued: true, Added: added, Removed: removed})
 		}
 	}
 
-	// Detect removed attributes
-	for k, oldVal := range prev {
-		if _, exists := curr[k]; !exists {
-			changes = append(changes, AttributeChange{
-				Name: k,
-				Old:  oldVal,
-				New:  nil,
-			})
-		}
-	}
-
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Name < changes[j].Name })
 	return changes
 }
 
-func compareAsStringOrSlice(a, b interface{}) bool {
-	aslice, err := AssertStringSlice(a)
-	if err != nil {
-		panic("AssertStringSlice failed - aslice did not contain a string or a string slice")
+// setDifference returns the distinct values of a that are not in b, in the
+// order they appear in a.
+func setDifference(a, b []string) []string {
+	exclude := make(map[string]struct{}, len(b))
+	for _, v := range b {
+		exclude[v] = struct{}{}
 	}
 
-	bslice, err := AssertStringSlice(b)
-	if err != nil {
-		panic("AssertStringSlice failed - bslice did not contain a string or a string slice")
-	}
-
-	if len(aslice) != len(bslice) {
-		return false
-	}
-
-	for i := range aslice {
-		if aslice[i] != bslice[i] {
-			return false
+	var result []string
+	for _, v := range a {
+		if _, found := exclude[v]; !found {
+			exclude[v] = struct{}{} // also drops duplicates within a
+			result = append(result, v)
 		}
 	}
-	return true
+	return result
 }

@@ -1,40 +1,40 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+/*
+ * The look of the whole interface: colours, type, and the building blocks
+ * every page uses (panels, tags, tabs, notices, tables, form controls).
+ * Components add only what is particular to them.
+ */
 
 :root {
-  /* Base colors */
-  --bg-base: #0f0f14;
-  --bg-surface: #16161e;
-  --bg-elevated: #1c1c26;
-  --bg-hover: #22222e;
+  color-scheme: dark;
 
-  /* Text hierarchy */
-  --text-primary: #e2e2e8;
-  --text-secondary: #9898a6;
-  --text-muted: #5c5c6a;
+  --bg: #101116;
+  --surface: #181a21;
+  --surface2: #20232c;
+  --inset: #14161c;
+  --line: #2d303c;
 
-  /* Accent colors */
-  --accent-primary: #7c6fdc;
-  --accent-primary-dim: rgba(124, 111, 220, 0.15);
+  --text: #ecedf3;
+  --muted: #a0a6b6;
 
-  /* Diff colors */
-  --diff-add: #3d8c5c;
-  --diff-add-bg: rgba(61, 140, 92, 0.1);
-  --diff-remove: #c45c5c;
-  --diff-remove-bg: rgba(196, 92, 92, 0.1);
-  --diff-move: #5c7cb8;
-  --diff-move-bg: rgba(92, 124, 184, 0.08);
+  --accent: #b6a4ff;
+  --accent-bg: #29243c;
+  --accent-line: #514674;
 
-  /* Borders and shadows */
-  --border-subtle: rgba(255, 255, 255, 0.06);
-  --border-medium: rgba(255, 255, 255, 0.1);
-  --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --green: #83d9a6;
+  --green-bg: #1a2420;
+  --green-line: #3a5045;
+  --red: #ff9b9b;
+  --red-bg: #261b1e;
+  --red-line: #5a3b41;
+  --amber: #e9c58b;
+  --amber-bg: #262117;
+  --amber-line: #645638;
+  --blue: #9dbdf5;
+  --blue-bg: #1a2130;
+  --blue-line: #3a4a68;
 
-  /* Typography */
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  line-height: 1.5;
-  font-weight: 400;
-  color: var(--text-primary);
-  background-color: var(--bg-base);
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -42,45 +42,623 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
-.mono {
-  font-family: 'JetBrains Mono', 'Consolas', 'Monaco', monospace;
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3d4b transparent;
 }
 
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 var(--sans);
 }
 
-#app {
-  width: 100%;
-  height: 100vh;
+h1, h2, h3, p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.7px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: 22px;
+  line-height: 1.3;
+  letter-spacing: -0.4px;
+  font-weight: 650;
+}
+
+h3 {
+  font-size: 16px;
+  letter-spacing: -0.15px;
+  font-weight: 600;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+.mono {
+  font-family: var(--mono);
+}
+
+code {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.green {
+  color: var(--green);
+}
+
+.red {
+  color: var(--red);
+}
+
+.amber {
+  color: var(--amber);
+}
+
+.blue {
+  color: var(--blue);
+}
+
+.label {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---------- controls */
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
 }
 
 button {
-  font-family: inherit;
   cursor: pointer;
-  transition: all 0.15s ease;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface2);
+  padding: 7px 12px;
 }
 
-button:focus-visible {
-  outline: 2px solid var(--accent-primary);
+button:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.small-btn {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+/* A button that reads as a link. */
+button.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+button.link-btn:hover {
+  text-decoration: underline;
+}
+
+input[type='text'],
+input[type='search'],
+input[type='datetime-local'],
+select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+input::placeholder {
+  color: #7f8596;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-/* Shared status/error message styles */
-.status-message {
-  padding: 2rem;
+/* A labelled field: the label above the control. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.field > input,
+.field > select {
+  font-size: 13px;
+  color: var(--text);
+}
+
+/* ---------- building blocks */
+
+.tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 7px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tag.green {
+  color: var(--green);
+  border-color: var(--green-line);
+}
+
+.tag.red {
+  color: var(--red);
+  border-color: var(--red-line);
+}
+
+.tag.amber {
+  color: var(--amber);
+  border-color: var(--amber-line);
+}
+
+.tag.blue {
+  color: var(--blue);
+  border-color: var(--blue-line);
+}
+
+.tag.accent {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  min-width: 0;
+  margin-bottom: 16px;
+  overflow: clip;
+}
+
+.panel-head {
+  padding: 16px 20px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.panel-head p {
+  margin-top: 2px;
+}
+
+.panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.panel-body {
+  padding: 0 20px 18px;
+}
+
+.notice {
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 13px;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 14px;
+}
+
+.notice strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.notice.warn {
+  background: var(--amber-bg);
+  border-color: var(--amber-line);
+  color: var(--text);
+}
+
+.notice.bad {
+  background: var(--red-bg);
+  border-color: var(--red-line);
+  color: var(--text);
+}
+
+.empty {
+  padding: 28px 16px;
   text-align: center;
-  color: var(--text-muted);
-  font-size: 0.95rem;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
 }
 
-.status-message.error {
-  color: var(--diff-remove);
+.empty strong {
+  display: block;
+  color: var(--text);
+  font-size: 15px;
+  margin-bottom: 4px;
 }
 
-/* Shared monospace font stack */
-.mono {
-  font-family: 'JetBrains Mono', 'Consolas', 'Monaco', monospace;
+.empty.error,
+.error-text {
+  color: var(--red);
+}
+
+/* A row of figures. */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  margin: 0 20px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--inset);
+  overflow: hidden;
+}
+
+.metric {
+  padding: 11px 16px;
+  min-width: 0;
+  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+  margin: -1px 0 0 -1px;
+}
+
+.metric strong {
+  display: block;
+  font-size: 24px;
+  line-height: 1.2;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Tabs with an underline under the selected one. */
+.tabs {
+  display: flex;
+  padding: 0 20px;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+button.tab {
+  position: relative;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  padding: 10px 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+button.tab:hover {
+  color: var(--text);
+}
+
+button.tab[aria-selected='true'] {
+  color: var(--accent);
+}
+
+button.tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+.tab-count {
+  font-size: 11px;
+  margin-left: 5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabcontent {
+  padding: 16px 20px 20px;
+}
+
+/* Something that opens: a chevron that turns when it does. */
+details.disclosure > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+details.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.disclosure > summary::before {
+  content: '›';
+  display: inline-block;
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 1;
+  flex: none;
+}
+
+details.disclosure[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+/* A panel that opens: its heading is the whole clickable strip. */
+details.fold > summary {
+  padding: 15px 20px;
+  gap: 10px;
+}
+
+details.fold > summary .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* One attribute: its name, what it was, what it is now. */
+.diff-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 1fr) 18px minmax(0, 1fr);
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 11px 0;
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+
+.diff-row .attr strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.diff-row .attr code {
+  display: block;
+  font-size: 11px;
+}
+
+.diff-row .arrow {
+  text-align: center;
+  color: var(--muted);
+}
+
+.diff-row .old {
+  color: var(--red);
+}
+
+.diff-row .new {
+  color: var(--green);
+}
+
+.diff-row .old,
+.diff-row .new {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.diff-row .none {
+  color: var(--muted);
+  font-family: var(--sans);
+  font-style: italic;
+}
+
+.diff-row .decoded {
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: normal;
+}
+
+/* Tables. A wide one scrolls inside its own box, never the page. */
+.table-scroll {
+  overflow: auto;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+}
+
+th {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.045em;
+  color: var(--muted);
+  background: var(--inset);
+  white-space: nowrap;
+}
+
+th,
+td {
+  padding: 9px 12px;
+  vertical-align: top;
+}
+
+td {
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+  min-width: 0;
+  width: 100%;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.search input {
+  min-width: 0;
+  flex: 1;
+  height: auto;
+  padding: 0;
+  color: var(--text);
+  background: none;
+  border: 0;
+  outline: none;
+  font-size: 13px;
+}
+
+.search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The heading at the top of a page. */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.page-head p {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  h1 {
+    font-size: 24px;
+  }
+
+  .panel-head,
+  .tabcontent {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .panel-body {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .metrics {
+    margin-left: 14px;
+    margin-right: 14px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tabs {
+    padding: 0 14px;
+  }
+
+  /* The name takes a line of its own, the two values share the next. */
+  .diff-row {
+    grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr);
+    gap: 6px 8px;
+  }
+
+  .diff-row .attr {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
 }

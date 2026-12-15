@@ -46,9 +46,3 @@ func ConvertSIDToString(sidBytes []byte) (string, error) {
 
 	return sidBuffer.String(), nil
 }
-
-func parseInt64(s string) (int64, error) {
-	var v int64
-	_, err := fmt.Sscan(s, &v)
-	return v, err
-}

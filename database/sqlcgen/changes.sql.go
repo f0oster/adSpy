@@ -13,33 +13,31 @@ import (
 
 const insertAttributeChange = `-- name: InsertAttributeChange :exec
 INSERT INTO AttributeChanges (
-    object_id,
-    usn_changed,
-    attribute_schema_id,
-    old_value,
-    new_value,
-    timestamp
+    version_id, attribute_schema_id, old_value, new_value, added_values, removed_values
 )
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES (
+    $1, $2, $3, $4,
+    $5, $6
+)
 `
 
 type InsertAttributeChangeParams struct {
-	ObjectID          pgtype.UUID      `json:"object_id"`
-	UsnChanged        int64            `json:"usn_changed"`
-	AttributeSchemaID pgtype.UUID      `json:"attribute_schema_id"`
-	OldValue          []byte           `json:"old_value"`
-	NewValue          []byte           `json:"new_value"`
-	Timestamp         pgtype.Timestamp `json:"timestamp"`
+	VersionID         int64       `json:"version_id"`
+	AttributeSchemaID pgtype.UUID `json:"attribute_schema_id"`
+	OldValue          []byte      `json:"old_value"`
+	NewValue          []byte      `json:"new_value"`
+	AddedValues       []byte      `json:"added_values"`
+	RemovedValues     []byte      `json:"removed_values"`
 }
 
 func (q *Queries) InsertAttributeChange(ctx context.Context, arg InsertAttributeChangeParams) error {
 	_, err := q.db.Exec(ctx, insertAttributeChange,
-		arg.ObjectID,
-		arg.UsnChanged,
+		arg.VersionID,
 		arg.AttributeSchemaID,
 		arg.OldValue,
 		arg.NewValue,
-		arg.Timestamp,
+		arg.AddedValues,
+		arg.RemovedValues,
 	)
 	return err
 }

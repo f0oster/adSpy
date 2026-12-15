@@ -26,7 +26,10 @@ func TestSchemaRegistry_Lookup_BuiltIn(t *testing.T) {
 	tests := []testCase{
 		{"2.5.5.8", "1", "someBoolean", reflect.TypeOf(true), "Boolean"},
 		{"2.5.5.9", "2", "someInteger", reflect.TypeOf(int(0)), "Integer"},
-		{"2.5.5.16", "65", "whenCreated", reflect.TypeOf((*time.Time)(nil)), "Large Integer (FILETIME)"},
+		{"2.5.5.16", "65", "uSNChanged", reflect.TypeOf(int64(0)), "Large Integer"},
+		{"2.5.5.16", "65", "msDS-SomeCounter", reflect.TypeOf(int64(0)), "Large Integer"},
+		{"2.5.5.16", "65", "pwdLastSet", reflect.TypeOf((*time.Time)(nil)), "Large Integer (FILETIME)"},
+		{"2.5.5.16", "65", "maxPwdAge", reflect.TypeOf(int64(0)), "Large Integer (interval)"},
 		{"2.5.5.15", "66", "ntSecurityDescriptor", reflect.TypeOf(&gontsd.SecurityDescriptor{}), "NT-Sec-Desc"},
 	}
 
