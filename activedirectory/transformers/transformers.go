@@ -3,6 +3,8 @@ package transformers
 import (
 	"encoding/base64"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -29,11 +31,11 @@ func (t SimpleStringFormatter) Interpret(values [][]byte) (interface{}, error) {
 }
 
 // transform returns the values as strings. If any value is not valid UTF-8
-// the attribute holds binary data, and every value is base64-encoded instead
-// so that nothing is dropped. See IsText.
+// the attribute holds binary data, and every value is stored as tagged
+// base64 instead so that nothing is dropped. See IsText and Base64Tag.
 func (t SimpleStringFormatter) transform(values [][]byte) ([]string, error) {
 	if !IsText(values) {
-		return EncodeBase64(values), nil
+		return EncodeBase64Tagged(values), nil
 	}
 	result := make([]string, len(values))
 	for i, b := range values {
@@ -50,6 +52,25 @@ func IsText(values [][]byte) bool {
 		}
 	}
 	return true
+}
+
+// Base64Tag prefixes a value that had to be stored as base64 even though its
+// attribute is not a binary one: a text attribute that turned out to hold
+// binary data, or a value its formatter could not read. The tag lets readers
+// tell such a value apart from ordinary text.
+//
+// Attributes whose syntax is binary (octet strings, security descriptors)
+// are always base64 and carry no tag.
+const Base64Tag = "base64:"
+
+// EncodeBase64Tagged returns each value base64-encoded and prefixed with
+// Base64Tag.
+func EncodeBase64Tagged(values [][]byte) []string {
+	encoded := make([]string, len(values))
+	for i, b := range values {
+		encoded[i] = Base64Tag + base64.StdEncoding.EncodeToString(b)
+	}
+	return encoded
 }
 
 // EncodeBase64 returns each value base64-encoded.
@@ -76,14 +97,13 @@ func (t SIDFormatter) transform(values [][]byte) ([]string, error) {
 		return nil, nil
 	}
 
-	// A value that is not a well-formed SID is kept base64-encoded rather
-	// than discarding the attribute. It cannot be mistaken for a SID string,
-	// which always starts with "S-".
+	// A value that is not a well-formed SID is kept as tagged base64 rather
+	// than discarding the attribute.
 	sids := make([]string, 0, len(values))
 	for _, sidBytes := range values {
 		sid, err := ConvertSIDToString(sidBytes)
 		if err != nil {
-			sid = base64.StdEncoding.EncodeToString(sidBytes)
+			sid = Base64Tag + base64.StdEncoding.EncodeToString(sidBytes)
 		}
 		sids = append(sids, sid)
 	}
@@ -155,72 +175,130 @@ func (t ADGuidFormatter) Interpret(values [][]byte) (interface{}, error) {
 	return result, nil
 }
 
+// ADFiletimeFormatter handles Large Integer attributes that hold a point in
+// time as a FILETIME: the number of 100-nanosecond intervals since
+// 1601-01-01 UTC. Only some Large Integer attributes are FILETIMEs, so this
+// formatter is applied by attribute name, not by syntax.
+//
+// A time is normalized to RFC 3339. Two values have a special meaning and
+// are kept as words: 0, which means "not set", and the largest value, which
+// means "never".
 type ADFiletimeFormatter struct{}
 
 const (
 	filetimeEpochOffset = 116444736000000000
 	filetimeNever       = int64(9223372036854775807)
+
+	// FiletimeNotSet and FiletimeNever are the normalized forms of the two
+	// special FILETIME values.
+	FiletimeNotSet = "0"
+	FiletimeNever  = "never"
 )
 
-func fromFileDateTime(values [][]byte) ([]*time.Time, error) {
-
-	if len(values) == 0 {
-		return nil, nil
+// filetimeToTime converts a FILETIME to a time. ok is false for the special
+// values and for anything before the FILETIME epoch.
+func filetimeToTime(ft int64) (t time.Time, ok bool) {
+	if ft <= 0 || ft == filetimeNever {
+		return time.Time{}, false
 	}
-
-	times := make([]*time.Time, len(values))
-
-	for i, b := range values {
-		str := string(b)
-		if str == "" || str == "0" {
-			times[i] = nil
-			continue
-		}
-
-		ftVal, err := parseInt64(str)
-		if err != nil {
-			return nil, fmt.Errorf("invalid FILETIME integer: %w", err)
-		}
-
-		if ftVal == 0 || ftVal == filetimeNever {
-			times[i] = nil
-			continue
-		}
-
-		nsSinceUnix := (ftVal - filetimeEpochOffset) * 100
-		t := time.Unix(0, nsSinceUnix).UTC()
-		times[i] = &t
-	}
-	return times, nil
+	sinceUnix := ft - filetimeEpochOffset
+	return time.Unix(sinceUnix/10_000_000, (sinceUnix%10_000_000)*100).UTC(), true
 }
 
 func (t ADFiletimeFormatter) Interpret(values [][]byte) (interface{}, error) {
-
-	times, err := fromFileDateTime(values)
-	if err != nil {
-		return nil, fmt.Errorf("failed to interpret filetime integer: %w", err)
+	times := make([]*time.Time, len(values))
+	for i, b := range values {
+		ft, err := strconv.ParseInt(string(b), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid FILETIME integer: %w", err)
+		}
+		if parsed, ok := filetimeToTime(ft); ok {
+			times[i] = &parsed
+		}
 	}
-
 	return times, nil
 }
 
 func (t ADFiletimeFormatter) Normalize(values [][]byte) ([]string, error) {
-
-	times, err := fromFileDateTime(values)
-	if err != nil {
-		return nil, fmt.Errorf("failed to interpret filetime integer: %w", err)
-	}
-
-	timeStrings := make([]string, len(values))
-	for i, time := range times {
-		if time == nil {
-			timeStrings[i] = "N/A"
-			continue
+	result := make([]string, len(values))
+	for i, b := range values {
+		ft, err := strconv.ParseInt(string(b), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid FILETIME integer: %w", err)
 		}
-		timeStrings[i] = time.String()
+		switch parsed, ok := filetimeToTime(ft); {
+		case ok:
+			result[i] = parsed.Format(time.RFC3339)
+		case ft == 0:
+			result[i] = FiletimeNotSet
+		case ft == filetimeNever:
+			result[i] = FiletimeNever
+		default:
+			result[i] = string(b) // negative: not a time, keep the number
+		}
 	}
+	return result, nil
+}
 
-	return timeStrings, nil
+// ADIntervalFormatter handles Large Integer attributes that hold a length of
+// time, such as maxPwdAge and lockoutDuration. The directory stores these as
+// a negative count of 100-nanosecond intervals.
+//
+// An interval is normalized to days, hours, minutes and seconds, for example
+// "42d" or "1h30m". The most negative value means "never" (for example, a
+// password that never expires), and 0 is kept as "0".
+type ADIntervalFormatter struct{}
+
+const intervalNever = int64(-9223372036854775808)
+
+func (t ADIntervalFormatter) Interpret(values [][]byte) (interface{}, error) {
+	durations := make([]interface{}, len(values))
+	for i, b := range values {
+		raw, err := strconv.ParseInt(string(b), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid interval integer: %w", err)
+		}
+		durations[i] = raw
+	}
+	return durations, nil
+}
+
+func (t ADIntervalFormatter) Normalize(values [][]byte) ([]string, error) {
+	result := make([]string, len(values))
+	for i, b := range values {
+		raw, err := strconv.ParseInt(string(b), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid interval integer: %w", err)
+		}
+		switch {
+		case raw == intervalNever:
+			result[i] = "never"
+		case raw >= 0:
+			result[i] = string(b) // 0, or not an interval: keep the number
+		default:
+			result[i] = formatInterval(-(raw / 10_000_000))
+		}
+	}
+	return result, nil
+}
+
+// formatInterval renders a number of seconds as days, hours, minutes and
+// seconds, leaving out the units that are zero.
+func formatInterval(seconds int64) string {
+	if seconds == 0 {
+		return "0s"
+	}
+	var b strings.Builder
+	for _, unit := range []struct {
+		suffix  string
+		seconds int64
+	}{{"d", 86400}, {"h", 3600}, {"m", 60}, {"s", 1}} {
+		if n := seconds / unit.seconds; n > 0 {
+			fmt.Fprintf(&b, "%d%s", n, unit.suffix)
+			seconds -= n * unit.seconds
+		}
+	}
+	return b.String()
 }
 
 type NTSecurityDescriptorFormatter struct{}
@@ -254,36 +332,22 @@ func (t NTSecurityDescriptorFormatter) Normalize(values [][]byte) ([]string, err
 	return b64EncodednTSecurityDescriptor, nil
 }
 
+// LDAPTimeFormatter handles Generalized-Time attributes such as whenCreated
+// and whenChanged, normalizing them to RFC 3339 in UTC.
 type LDAPTimeFormatter struct {
 	Layout string
 }
 
-func (t LDAPTimeFormatter) parseLDAPTime(values [][]byte) ([]time.Time, error) {
-	times := make([]time.Time, len(values))
-	for i, b := range values {
-		s := string(b)
-		ts, err := time.Parse(t.Layout, s)
-		if err != nil {
-			return nil, err
-		}
-		times[i] = ts
-	}
-
-	return times, nil
-}
-
 func (t LDAPTimeFormatter) Normalize(values [][]byte) ([]string, error) {
-	times, err := t.parseLDAPTime(values)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse LDAP times: %w", err)
+	result := make([]string, len(values))
+	for i, b := range values {
+		parsed, err := time.Parse(t.Layout, string(b))
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse LDAP time %q: %w", string(b), err)
+		}
+		result[i] = parsed.UTC().Format(time.RFC3339)
 	}
-
-	strTimes := make([]string, len(times))
-	for i, tm := range times {
-		strTimes[i] = tm.String()
-	}
-
-	return strTimes, nil
+	return result, nil
 }
 
 type Base64Formatter struct {

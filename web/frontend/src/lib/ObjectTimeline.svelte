@@ -6,7 +6,7 @@
 
     interface Props {
         object: ADObject | null;
-        onexpand?: (event: CustomEvent<{ objectId: string; usn: number }>) => void;
+        onexpand?: (event: CustomEvent<number>) => void;
         changes?: Snippet<[TimelineEntry]>;
     }
 
@@ -15,7 +15,7 @@
     let timeline: TimelineEntry[] = $state([]);
     let loading = $state(false);
     let error: string | null = $state(null);
-    let expandedUSN: number | null = $state(null);
+    let expandedVersion: number | null = $state(null);
 
     $effect(() => {
         if (object) {
@@ -26,7 +26,7 @@
     async function loadTimeline(objectId: string) {
         loading = true;
         error = null;
-        expandedUSN = null;
+        expandedVersion = null;
         try {
             timeline = await fetchObjectTimeline(objectId);
         } catch (e) {
@@ -37,14 +37,12 @@
         }
     }
 
-    function toggleVersion(usn: number) {
-        if (expandedUSN === usn) {
-            expandedUSN = null;
+    function toggleVersion(versionId: number) {
+        if (expandedVersion === versionId) {
+            expandedVersion = null;
         } else {
-            expandedUSN = usn;
-            if (object) {
-                onexpand?.(new CustomEvent('expand', { detail: { objectId: object.id, usn } }));
-            }
+            expandedVersion = versionId;
+            onexpand?.(new CustomEvent('expand', { detail: versionId }));
         }
     }
 </script>
@@ -59,24 +57,25 @@
     {:else}
         <div class="timeline">
             {#each timeline as entry, index}
-                <div class="version" class:expanded={expandedUSN === entry.usn_changed}>
-                    <button class="version-header" onclick={() => toggleVersion(entry.usn_changed)}>
+                <div class="version" class:expanded={expandedVersion === entry.version_id}>
+                    <button class="version-header" onclick={() => toggleVersion(entry.version_id)}>
                         <div class="version-meta">
                             <span class="version-number">v{timeline.length - index}</span>
+                            <span class="usn">{entry.change_type}</span>
                             <span class="usn">USN {entry.usn_changed}</span>
                         </div>
                         <div class="version-info">
-                            <span class="timestamp" title={formatFullDate(entry.timestamp)}>
-                                {formatDate(entry.timestamp)}
+                            <span class="timestamp" title={formatFullDate(entry.when_changed ?? entry.observed_at)}>
+                                {formatDate(entry.when_changed ?? entry.observed_at)}
                             </span>
                             {#if entry.modified_by}
                                 <span class="modified-by">{entry.modified_by}</span>
                             {/if}
                         </div>
-                        <span class="expand-icon">{expandedUSN === entry.usn_changed ? '▼' : '▶'}</span>
+                        <span class="expand-icon">{expandedVersion === entry.version_id ? '▼' : '▶'}</span>
                     </button>
 
-                    {#if expandedUSN === entry.usn_changed}
+                    {#if expandedVersion === entry.version_id}
                         <div class="version-details">
                             {#if changes}
                                 {@render changes(entry)}

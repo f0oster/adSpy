@@ -17,21 +17,23 @@ type Querier interface {
 	CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error)
 	GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) (GetDomainSyncStateRow, error)
 	GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetObjectByIDRow, error)
+	GetObjectState(ctx context.Context, objectID pgtype.UUID) (GetObjectStateRow, error)
 	GetObjectTimeline(ctx context.Context, objectID pgtype.UUID) ([]GetObjectTimelineRow, error)
 	GetObjectTypes(ctx context.Context) ([]string, error)
-	GetPreviousSnapshot(ctx context.Context, arg GetPreviousSnapshotParams) ([]byte, error)
-	GetVersionChanges(ctx context.Context, arg GetVersionChangesParams) ([]GetVersionChangesRow, error)
+	GetVersionChanges(ctx context.Context, versionID int64) ([]GetVersionChangesRow, error)
+	GetVersionSnapshot(ctx context.Context, versionID int64) ([]byte, error)
 	InsertAttributeChange(ctx context.Context, arg InsertAttributeChangeParams) error
 	InsertDomain(ctx context.Context, arg InsertDomainParams) error
+	InsertObject(ctx context.Context, arg InsertObjectParams) error
 	InsertPollFailure(ctx context.Context, arg InsertPollFailureParams) error
-	InsertVersion(ctx context.Context, arg InsertVersionParams) error
+	InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error)
 	ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error)
 	ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncStateParams) error
 	UpdateDomainHighestUSN(ctx context.Context, arg UpdateDomainHighestUSNParams) error
 	UpdateDomainLastProcessedUSN(ctx context.Context, arg UpdateDomainLastProcessedUSNParams) error
-	UpdateLastProcessedUSN(ctx context.Context, arg UpdateLastProcessedUSNParams) error
+	UpdateObjectUSN(ctx context.Context, arg UpdateObjectUSNParams) error
+	UpdateObjectVersion(ctx context.Context, arg UpdateObjectVersionParams) error
 	UpsertAttributeSchema(ctx context.Context, arg UpsertAttributeSchemaParams) error
-	UpsertObject(ctx context.Context, arg UpsertObjectParams) (pgtype.Int8, error)
 }
 
 var _ Querier = (*Queries)(nil)

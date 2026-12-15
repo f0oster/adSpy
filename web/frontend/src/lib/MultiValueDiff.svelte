@@ -1,15 +1,16 @@
 <script lang="ts">
-    import { computeArrayDiff, formatDNValue, isDN } from './utils';
-    import type { ArrayDiffResult } from './utils';
+    import { formatDNValue, isDN } from './utils';
 
     interface Props {
-        oldValue: unknown;
-        newValue: unknown;
+        added: string[];
+        removed: string[];
     }
 
-    let { oldValue, newValue }: Props = $props();
+    let { added, removed }: Props = $props();
 
-    let diff: ArrayDiffResult = $derived(computeArrayDiff(oldValue, newValue));
+    // The server records only what changed, so there is no list of
+    // unchanged values to show.
+    let diff = $derived({ added, removed, unchanged: [] as string[] });
 
     let showFullValues = $state(false);
 

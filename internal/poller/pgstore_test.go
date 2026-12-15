@@ -2,11 +2,11 @@ package poller
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"f0oster/adspy/activedirectory/schema"
-	"f0oster/adspy/database"
 	"f0oster/adspy/database/dbtest"
 	"f0oster/adspy/snapshot"
 	"f0oster/adspy/versioning"
@@ -37,10 +37,9 @@ func newStoreFixture(t *testing.T) *storeFixture {
 	}
 
 	domainID := uuid.New()
-	snapshots := snapshot.NewService()
 	store := &PGStore{
 		Pool:       pool,
-		Versioning: versioning.NewService(database.NewDBClient(pool), snapshots, domainID, registry),
+		Versioning: versioning.NewService(domainID, registry),
 		DomainID:   domainID,
 		DomainName: "DC=example,DC=com",
 	}
@@ -70,7 +69,7 @@ func snap(id uuid.UUID, usn int64, attrs map[string][]string) *snapshot.Snapshot
 		DN:         "CN=" + attrs["cn"][0] + ",DC=example,DC=com",
 		USNChanged: usn,
 		Attributes: attrs,
-		Timestamp:  time.Now(),
+		ObservedAt: time.Now(),
 	}
 }
 
@@ -97,7 +96,7 @@ func TestPGStore_DuplicateDeliveryIsHarmless(t *testing.T) {
 	if n := f.count(t, "SELECT count(*) FROM ObjectVersions WHERE object_id = $1", id); n != 2 {
 		t.Errorf("object has %d versions, want 2", n)
 	}
-	if n := f.count(t, "SELECT count(*) FROM AttributeChanges WHERE object_id = $1", id); n != 1 {
+	if n := f.count(t, "SELECT count(*) FROM AttributeChanges c JOIN ObjectVersions v USING (version_id) WHERE v.object_id = $1", id); n != 1 {
 		t.Errorf("object has %d change rows, want 1", n)
 	}
 	if n := f.count(t, "SELECT count(*) FROM PollFailures"); n != 0 {
@@ -194,5 +193,140 @@ func TestPGStore_ResetSyncClearsCursorAndObjectUSNs(t *testing.T) {
 	}
 	if n := f.count(t, "SELECT count(*) FROM Objects WHERE last_processed_usn IS NOT NULL"); n != 0 {
 		t.Errorf("%d objects still carry a USN from the old domain controller", n)
+	}
+}
+
+func (f *storeFixture) apply(t *testing.T, page Page) {
+	t.Helper()
+	if failed, err := f.store.ApplyPage(context.Background(), page, nil); err != nil || failed != 0 {
+		t.Fatalf("ApplyPage: failed=%d err=%v", failed, err)
+	}
+}
+
+// changeTypes returns the change types of an object's versions, oldest first.
+func (f *storeFixture) changeTypes(t *testing.T, id uuid.UUID) []string {
+	t.Helper()
+	rows, err := f.pool.Query(context.Background(),
+		"SELECT change_type FROM ObjectVersions WHERE object_id = $1 ORDER BY version_id", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var types []string
+	for rows.Next() {
+		var changeType string
+		if err := rows.Scan(&changeType); err != nil {
+			t.Fatal(err)
+		}
+		types = append(types, changeType)
+	}
+	return types
+}
+
+func TestPGStore_BaselineVersusCreated(t *testing.T) {
+	f := newStoreFixture(t)
+	existing, added := uuid.New(), uuid.New()
+
+	// Found during the full sync: it already existed.
+	f.apply(t, Page{Baseline: true, InvocationID: f.identity.InvocationID,
+		Snapshots: []*snapshot.Snapshot{snap(existing, 10, map[string][]string{"cn": {"alice"}})}})
+	// First seen afterwards: it was created.
+	f.apply(t, Page{InvocationID: f.identity.InvocationID,
+		Snapshots: []*snapshot.Snapshot{snap(added, 20, map[string][]string{"cn": {"bob"}})}})
+
+	if got := f.changeTypes(t, existing); !slices.Equal(got, []string{"baseline"}) {
+		t.Errorf("existing object: change types %v, want [baseline]", got)
+	}
+	if got := f.changeTypes(t, added); !slices.Equal(got, []string{"created"}) {
+		t.Errorf("new object: change types %v, want [created]", got)
+	}
+
+	var invocation uuid.UUID
+	if err := f.pool.QueryRow(context.Background(),
+		"SELECT dc_invocation_id FROM ObjectVersions WHERE object_id = $1", added).Scan(&invocation); err != nil {
+		t.Fatal(err)
+	}
+	if invocation != f.identity.InvocationID {
+		t.Errorf("version records invocation ID %s, want %s", invocation, f.identity.InvocationID)
+	}
+}
+
+func TestPGStore_MoveIsRecordedAsMoved(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+
+	before := snap(id, 10, map[string][]string{"cn": {"alice"}, "description": {"one"}})
+	edited := snap(id, 11, map[string][]string{"cn": {"alice"}, "description": {"two"}})
+	moved := snap(id, 12, map[string][]string{"cn": {"alice"}, "description": {"three"}})
+	moved.DN = "CN=alice,OU=Staff,DC=example,DC=com"
+
+	for _, s := range []*snapshot.Snapshot{before, edited, moved} {
+		f.apply(t, Page{Snapshots: []*snapshot.Snapshot{s}})
+	}
+
+	if got := f.changeTypes(t, id); !slices.Equal(got, []string{"created", "modified", "moved"}) {
+		t.Errorf("change types %v, want [created modified moved]", got)
+	}
+	var dn string
+	if err := f.pool.QueryRow(context.Background(),
+		"SELECT distinguishedName FROM Objects WHERE object_id = $1", id).Scan(&dn); err != nil {
+		t.Fatal(err)
+	}
+	if dn != moved.DN {
+		t.Errorf("object DN is %q, want %q", dn, moved.DN)
+	}
+}
+
+func TestPGStore_MultiValuedChangesStoreAddedAndRemoved(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	id := uuid.New()
+
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{
+		snap(id, 10, map[string][]string{"cn": {"staff"}, "member": {"a", "b", "c"}})}})
+	// The same members in a different order are not a change.
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{
+		snap(id, 11, map[string][]string{"cn": {"staff"}, "member": {"c", "a", "b"}})}})
+
+	if n := f.count(t, "SELECT count(*) FROM ObjectVersions WHERE object_id = $1", id); n != 1 {
+		t.Fatalf("reordering created a version: object has %d, want 1", n)
+	}
+
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{
+		snap(id, 12, map[string][]string{"cn": {"staff"}, "member": {"a", "c", "d"}})}})
+
+	var added, removed string
+	var oldValue, newValue *string
+	if err := f.pool.QueryRow(ctx, `
+		SELECT c.added_values::text, c.removed_values::text, c.old_value::text, c.new_value::text
+		FROM AttributeChanges c
+		JOIN ObjectVersions v USING (version_id)
+		JOIN AttributeSchemas s ON s.object_guid = c.attribute_schema_id
+		WHERE v.object_id = $1 AND s.ldap_display_name = 'member'`, id,
+	).Scan(&added, &removed, &oldValue, &newValue); err != nil {
+		t.Fatal(err)
+	}
+	if added != `["d"]` || removed != `["b"]` {
+		t.Errorf("added=%s removed=%s, want [\"d\"] and [\"b\"]", added, removed)
+	}
+	if oldValue != nil || newValue != nil {
+		t.Errorf("a multi-valued change should not store whole old and new values")
+	}
+}
+
+func TestPGStore_RepeatAfterNoTrackedChangeIsSkipped(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+	attrs := map[string][]string{"cn": {"alice"}}
+
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{snap(id, 10, attrs)}})
+	// A newer USN with nothing tracked changed: no version, but the USN is remembered.
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{snap(id, 11, attrs)}})
+
+	if n := f.count(t, "SELECT count(*) FROM ObjectVersions WHERE object_id = $1", id); n != 1 {
+		t.Errorf("object has %d versions, want 1", n)
+	}
+	if n := f.count(t, "SELECT last_processed_usn FROM Objects WHERE object_id = $1", id); n != 11 {
+		t.Errorf("last processed USN is %d, want 11", n)
 	}
 }

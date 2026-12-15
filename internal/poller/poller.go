@@ -46,6 +46,14 @@ type Failure struct {
 type Page struct {
 	Snapshots []*snapshot.Snapshot
 	Failures  []Failure
+
+	// The poller fills these in before the page is stored.
+
+	// Baseline is set during a full sync: objects seen for the first time
+	// already existed and are recorded as such, not as creations.
+	Baseline bool
+	// InvocationID identifies the domain controller the USNs came from.
+	InvocationID uuid.UUID
 }
 
 // SyncState is what the store remembers about a previous run.
@@ -165,9 +173,14 @@ func (p *Poller) Cycle(ctx context.Context) error {
 	}
 
 	from := p.cursor + 1
+	// A cursor of zero means nothing has been synced from this domain
+	// controller yet, so this cycle is a full sync.
+	baseline := p.cursor == 0
 	objects, failed := 0, 0
 
 	apply := func(page Page, commit *Commit) error {
+		page.Baseline = baseline
+		page.InvocationID = p.identity.InvocationID
 		n, err := p.Store.ApplyPage(ctx, page, commit)
 		if err != nil {
 			return fmt.Errorf("storing page: %w", err)

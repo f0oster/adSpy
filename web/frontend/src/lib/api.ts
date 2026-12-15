@@ -54,8 +54,8 @@ export async function fetchObjectTimeline(id: string): Promise<TimelineEntry[]> 
   return handleResponse<TimelineEntry[]>(response, endpoint);
 }
 
-export async function fetchVersionChanges(objectId: string, usn: number): Promise<AttributeChange[]> {
-  const endpoint = `${API_BASE}/objects/${objectId}/versions/${usn}/changes`;
+export async function fetchVersionChanges(versionId: number): Promise<AttributeChange[]> {
+  const endpoint = `${API_BASE}/versions/${versionId}/changes`;
   const response = await fetch(endpoint);
   return handleResponse<AttributeChange[]>(response, endpoint);
 }

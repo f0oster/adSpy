@@ -13,36 +13,37 @@ CREATE TABLE Objects (
     object_id UUID PRIMARY KEY,
     object_type VARCHAR(255) NOT NULL,
     distinguishedName TEXT NOT NULL,
+    -- uSNChanged of the object when it was last processed. Only comparable
+    -- with USNs from the same domain controller; cleared on a resync.
     last_processed_usn BIGINT,
-    domain_id UUID NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_at TIMESTAMP
+    current_version_id BIGINT,
+    domain_id UUID NOT NULL REFERENCES Domains(domain_id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at TIMESTAMPTZ
 );
 
+-- One row per recorded state of an object. version_id orders versions; the
+-- USN is kept as metadata because it is local to one domain controller.
 CREATE TABLE ObjectVersions (
-    object_id UUID NOT NULL,
+    version_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    object_id UUID NOT NULL REFERENCES Objects(object_id),
     usn_changed BIGINT NOT NULL,
-    timestamp TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    dc_invocation_id UUID,
+    change_type VARCHAR(16) NOT NULL
+        CHECK (change_type IN ('baseline', 'created', 'modified', 'moved')),
+    -- When the poller saw this state.
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The object's whenChanged attribute, as reported by the domain controller.
+    when_changed TIMESTAMPTZ,
     attributes_snapshot JSONB NOT NULL,
-    modified_by VARCHAR(255),
-    PRIMARY KEY (object_id, usn_changed)
-);
-
-CREATE TABLE AttributeChanges (
-    object_id UUID NOT NULL,
-    usn_changed BIGINT NOT NULL,
-    attribute_schema_id UUID NOT NULL,
-    old_value JSONB,
-    new_value JSONB,
-    timestamp TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (object_id, usn_changed, attribute_schema_id)
+    modified_by VARCHAR(255)
 );
 
 -- Attribute Schema Registry
 CREATE TABLE AttributeSchemas (
     object_guid UUID PRIMARY KEY,
-    domain_id UUID NOT NULL,
+    domain_id UUID NOT NULL REFERENCES Domains(domain_id),
     ldap_display_name VARCHAR(255) NOT NULL,
     attribute_name VARCHAR(255) NOT NULL,
     attribute_id VARCHAR(255) NOT NULL,
@@ -52,43 +53,36 @@ CREATE TABLE AttributeSchemas (
     is_single_valued BOOLEAN NOT NULL DEFAULT false
 );
 
+-- One row per attribute that differs between a version and the one before.
+-- Single-valued attributes record old_value and new_value. Multi-valued
+-- attributes record the values added and removed instead.
+CREATE TABLE AttributeChanges (
+    version_id BIGINT NOT NULL REFERENCES ObjectVersions(version_id) ON DELETE CASCADE,
+    attribute_schema_id UUID NOT NULL REFERENCES AttributeSchemas(object_guid),
+    old_value JSONB,
+    new_value JSONB,
+    added_values JSONB,
+    removed_values JSONB,
+    PRIMARY KEY (version_id, attribute_schema_id)
+);
 
 -- Objects that could not be processed during a poll. The poller records the
 -- failure and moves on, so one bad object does not block the rest.
 CREATE TABLE PollFailures (
     failure_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    domain_id UUID NOT NULL,
+    domain_id UUID NOT NULL REFERENCES Domains(domain_id),
     object_id UUID,
     distinguishedName TEXT NOT NULL,
     usn_changed BIGINT,
     error TEXT NOT NULL,
-    occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
--- Foreign key constraints
-ALTER TABLE Objects
-ADD CONSTRAINT fk_objects_domain_id FOREIGN KEY (domain_id) REFERENCES Domains(domain_id);
-
-ALTER TABLE ObjectVersions
-ADD CONSTRAINT fk_object_versions_object_id FOREIGN KEY (object_id) REFERENCES Objects(object_id);
-
-ALTER TABLE AttributeChanges
-ADD CONSTRAINT fk_attribute_changes_version FOREIGN KEY (object_id, usn_changed) REFERENCES ObjectVersions(object_id, usn_changed),
-ADD CONSTRAINT fk_attribute_changes_schema FOREIGN KEY (attribute_schema_id) REFERENCES AttributeSchemas(object_guid);
-
-ALTER TABLE AttributeSchemas
-ADD CONSTRAINT fk_attribute_schemas_domain_id FOREIGN KEY (domain_id) REFERENCES Domains(domain_id);
-
-ALTER TABLE PollFailures
-ADD CONSTRAINT fk_poll_failures_domain_id FOREIGN KEY (domain_id) REFERENCES Domains(domain_id);
 
 -- Indexes
 CREATE INDEX idx_objects_domain_id ON Objects(domain_id);
 CREATE INDEX idx_objects_object_type ON Objects(object_type);
 CREATE INDEX idx_objects_dn ON Objects(distinguishedName);
-CREATE INDEX idx_object_versions_object_id ON ObjectVersions(object_id);
-CREATE INDEX idx_object_versions_timestamp ON ObjectVersions(timestamp);
-CREATE INDEX idx_attribute_changes_object_id ON AttributeChanges(object_id);
-CREATE INDEX idx_attribute_changes_usn ON AttributeChanges(usn_changed);
+CREATE INDEX idx_object_versions_object ON ObjectVersions(object_id, version_id DESC);
+CREATE INDEX idx_object_versions_observed_at ON ObjectVersions(observed_at);
 CREATE INDEX idx_attribute_changes_schema_id ON AttributeChanges(attribute_schema_id);
 CREATE UNIQUE INDEX idx_attribute_schemas_domain_ldap ON AttributeSchemas(domain_id, ldap_display_name);

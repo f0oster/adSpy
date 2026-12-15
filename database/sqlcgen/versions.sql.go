@@ -11,44 +11,54 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getPreviousSnapshot = `-- name: GetPreviousSnapshot :one
+const getVersionSnapshot = `-- name: GetVersionSnapshot :one
 SELECT attributes_snapshot
 FROM ObjectVersions
-WHERE object_id = $1 AND usn_changed = $2
+WHERE version_id = $1
 `
 
-type GetPreviousSnapshotParams struct {
-	ObjectID   pgtype.UUID `json:"object_id"`
-	UsnChanged int64       `json:"usn_changed"`
-}
-
-func (q *Queries) GetPreviousSnapshot(ctx context.Context, arg GetPreviousSnapshotParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getPreviousSnapshot, arg.ObjectID, arg.UsnChanged)
+func (q *Queries) GetVersionSnapshot(ctx context.Context, versionID int64) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getVersionSnapshot, versionID)
 	var attributes_snapshot []byte
 	err := row.Scan(&attributes_snapshot)
 	return attributes_snapshot, err
 }
 
-const insertVersion = `-- name: InsertVersion :exec
-INSERT INTO ObjectVersions (object_id, usn_changed, timestamp, attributes_snapshot, modified_by)
-VALUES ($1, $2, $3, $4, $5)
+const insertVersion = `-- name: InsertVersion :one
+INSERT INTO ObjectVersions (
+    object_id, usn_changed, dc_invocation_id, change_type, observed_at, when_changed,
+    attributes_snapshot, modified_by
+)
+VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7, $8
+)
+RETURNING version_id
 `
 
 type InsertVersionParams struct {
-	ObjectID           pgtype.UUID      `json:"object_id"`
-	UsnChanged         int64            `json:"usn_changed"`
-	Timestamp          pgtype.Timestamp `json:"timestamp"`
-	AttributesSnapshot []byte           `json:"attributes_snapshot"`
-	ModifiedBy         pgtype.Text      `json:"modified_by"`
+	ObjectID           pgtype.UUID        `json:"object_id"`
+	UsnChanged         int64              `json:"usn_changed"`
+	DcInvocationID     pgtype.UUID        `json:"dc_invocation_id"`
+	ChangeType         string             `json:"change_type"`
+	ObservedAt         pgtype.Timestamptz `json:"observed_at"`
+	WhenChanged        pgtype.Timestamptz `json:"when_changed"`
+	AttributesSnapshot []byte             `json:"attributes_snapshot"`
+	ModifiedBy         pgtype.Text        `json:"modified_by"`
 }
 
-func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) error {
-	_, err := q.db.Exec(ctx, insertVersion,
+func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertVersion,
 		arg.ObjectID,
 		arg.UsnChanged,
-		arg.Timestamp,
+		arg.DcInvocationID,
+		arg.ChangeType,
+		arg.ObservedAt,
+		arg.WhenChanged,
 		arg.AttributesSnapshot,
 		arg.ModifiedBy,
 	)
-	return err
+	var version_id int64
+	err := row.Scan(&version_id)
+	return version_id, err
 }

@@ -34,12 +34,13 @@ func ParseAttribute(
 
 	// --- Normalize ---
 	// A value is never dropped: if it cannot be normalized, or a text syntax
-	// turns out to hold binary data, it is stored base64-encoded instead.
+	// turns out to hold binary data, it is stored as tagged base64 instead
+	// (see transformers.Base64Tag).
 	normalizedStrings, normErr := fieldType.Normalizer.Normalize(byteValues)
 	if normErr != nil {
 		warnOnce(attr.Name, "Could not normalize %s (%s), storing it base64-encoded: %v",
 			attr.Name, fieldType.SyntaxName, normErr)
-		normalizedStrings = transformers.EncodeBase64(byteValues)
+		normalizedStrings = transformers.EncodeBase64Tagged(byteValues)
 	} else if _, isText := fieldType.Normalizer.(transformers.SimpleStringFormatter); isText && !transformers.IsText(byteValues) {
 		warnOnce(attr.Name, "%s (%s) is mapped as text but holds binary data, storing it base64-encoded",
 			attr.Name, fieldType.SyntaxName)

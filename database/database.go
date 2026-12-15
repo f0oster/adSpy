@@ -11,7 +11,6 @@ type Database struct {
 	dsn           string
 	managementDsn string
 	pool          *pgxpool.Pool
-	client        *DBClient
 }
 
 func NewDatabase(dsn string, managementDsn string) *Database {
@@ -27,12 +26,7 @@ func (db *Database) Connect(ctx context.Context) error {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 	db.pool = pool
-	db.client = NewDBClient(pool)
 	return nil
-}
-
-func (db *Database) Client() *DBClient {
-	return db.client
 }
 
 func (db *Database) Pool() *pgxpool.Pool {

@@ -6,7 +6,7 @@
     import { extractType } from './lib/utils';
 
     let selectedObject: ADObject | null = $state(null);
-    let expandedVersion: { objectId: string; usn: number } | null = $state(null);
+    let expandedVersion: number | null = $state(null);
     let sidebarCollapsed = $state(false);
 
     function handleObjectSelect(event: CustomEvent<ADObject>) {
@@ -14,7 +14,7 @@
         expandedVersion = null;
     }
 
-    function handleVersionExpand(event: CustomEvent<{ objectId: string; usn: number }>) {
+    function handleVersionExpand(event: CustomEvent<number>) {
         expandedVersion = event.detail;
     }
 
@@ -58,11 +58,8 @@
                     onexpand={handleVersionExpand}
                 >
                     {#snippet changes(entry: TimelineEntry)}
-                        {#if expandedVersion && expandedVersion.usn === entry.usn_changed}
-                            <AttributeDiff
-                                objectId={expandedVersion.objectId}
-                                usn={expandedVersion.usn}
-                            />
+                        {#if expandedVersion === entry.version_id}
+                            <AttributeDiff versionId={entry.version_id} />
                         {/if}
                     {/snippet}
                 </ObjectTimeline>

@@ -2,17 +2,33 @@ package snapshot
 
 import (
 	"f0oster/adspy/activedirectory"
-	"f0oster/adspy/diff"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// Service handles snapshot creation and comparison for Active Directory objects.
-type Service struct{}
+// Service handles snapshot creation for Active Directory objects.
+type Service struct {
+	exclude map[string]struct{}
+}
 
-func NewService() *Service {
-	return &Service{}
+// NewService creates a snapshot service. Attributes named in exclude are
+// left out of every snapshot, and therefore out of every diff. Names are
+// matched without regard to case.
+func NewService(exclude ...string) *Service {
+	s := &Service{exclude: make(map[string]struct{}, len(exclude))}
+	for _, name := range exclude {
+		if name = strings.TrimSpace(name); name != "" {
+			s.exclude[strings.ToLower(name)] = struct{}{}
+		}
+	}
+	return s
+}
+
+func (s *Service) excluded(name string) bool {
+	_, ok := s.exclude[strings.ToLower(name)]
+	return ok
 }
 
 // CreateSnapshot converts an ActiveDirectoryObject into a Snapshot for storage.
@@ -39,7 +55,7 @@ func (s *Service) CreateSnapshot(obj *activedirectory.ActiveDirectoryObject) (*S
 	// Build normalized attributes map
 	attributes := make(map[string][]string, len(obj.AttributeValues))
 	for name, attr := range obj.AttributeValues {
-		if attr.NormalizedValue != nil {
+		if attr.NormalizedValue != nil && !s.excluded(name) {
 			attributes[name] = attr.NormalizedValue.Values
 		}
 	}
@@ -50,21 +66,23 @@ func (s *Service) CreateSnapshot(obj *activedirectory.ActiveDirectoryObject) (*S
 		isDeleted = true
 	}
 
-	return &Snapshot{
-		ObjectGUID: obj.ObjectGUID,
-		ObjectType: objectType,
-		DN:         obj.DN,
-		IsDeleted:  isDeleted,
-		USNChanged: usnChanged,
-		Attributes: attributes,
-		Timestamp:  time.Now(),
-	}, nil
-}
+	var whenChanged *time.Time
+	if value, ok := obj.GetNormalizedAttribute("whenChanged"); ok {
+		if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+			whenChanged = &parsed
+		}
+	}
 
-// CompareSnapshots compares two attribute maps and returns the changes.
-// It wraps the existing diff.FindChanges logic for consistency.
-func (s *Service) CompareSnapshots(oldAttributes, newAttributes map[string][]string) []diff.AttributeChange {
-	return diff.FindChanges(oldAttributes, newAttributes)
+	return &Snapshot{
+		ObjectGUID:  obj.ObjectGUID,
+		ObjectType:  objectType,
+		DN:          obj.DN,
+		IsDeleted:   isDeleted,
+		USNChanged:  usnChanged,
+		Attributes:  attributes,
+		ObservedAt:  time.Now().UTC(),
+		WhenChanged: whenChanged,
+	}, nil
 }
 
 // extractObjectType determines the object type from an ActiveDirectoryObject.

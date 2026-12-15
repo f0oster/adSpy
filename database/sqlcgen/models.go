@@ -9,12 +9,12 @@ import (
 )
 
 type Attributechange struct {
-	ObjectID          pgtype.UUID      `json:"object_id"`
-	UsnChanged        int64            `json:"usn_changed"`
-	AttributeSchemaID pgtype.UUID      `json:"attribute_schema_id"`
-	OldValue          []byte           `json:"old_value"`
-	NewValue          []byte           `json:"new_value"`
-	Timestamp         pgtype.Timestamp `json:"timestamp"`
+	VersionID         int64       `json:"version_id"`
+	AttributeSchemaID pgtype.UUID `json:"attribute_schema_id"`
+	OldValue          []byte      `json:"old_value"`
+	NewValue          []byte      `json:"new_value"`
+	AddedValues       []byte      `json:"added_values"`
+	RemovedValues     []byte      `json:"removed_values"`
 }
 
 type Attributeschema struct {
@@ -39,30 +39,35 @@ type Domain struct {
 }
 
 type Object struct {
-	ObjectID          pgtype.UUID      `json:"object_id"`
-	ObjectType        string           `json:"object_type"`
-	Distinguishedname string           `json:"distinguishedname"`
-	LastProcessedUsn  pgtype.Int8      `json:"last_processed_usn"`
-	DomainID          pgtype.UUID      `json:"domain_id"`
-	CreatedAt         pgtype.Timestamp `json:"created_at"`
-	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
-	DeletedAt         pgtype.Timestamp `json:"deleted_at"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	Distinguishedname string             `json:"distinguishedname"`
+	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
+	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
+	DomainID          pgtype.UUID        `json:"domain_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type Objectversion struct {
-	ObjectID           pgtype.UUID      `json:"object_id"`
-	UsnChanged         int64            `json:"usn_changed"`
-	Timestamp          pgtype.Timestamp `json:"timestamp"`
-	AttributesSnapshot []byte           `json:"attributes_snapshot"`
-	ModifiedBy         pgtype.Text      `json:"modified_by"`
+	VersionID          int64              `json:"version_id"`
+	ObjectID           pgtype.UUID        `json:"object_id"`
+	UsnChanged         int64              `json:"usn_changed"`
+	DcInvocationID     pgtype.UUID        `json:"dc_invocation_id"`
+	ChangeType         string             `json:"change_type"`
+	ObservedAt         pgtype.Timestamptz `json:"observed_at"`
+	WhenChanged        pgtype.Timestamptz `json:"when_changed"`
+	AttributesSnapshot []byte             `json:"attributes_snapshot"`
+	ModifiedBy         pgtype.Text        `json:"modified_by"`
 }
 
 type Pollfailure struct {
-	FailureID         int64            `json:"failure_id"`
-	DomainID          pgtype.UUID      `json:"domain_id"`
-	ObjectID          pgtype.UUID      `json:"object_id"`
-	Distinguishedname string           `json:"distinguishedname"`
-	UsnChanged        pgtype.Int8      `json:"usn_changed"`
-	Error             string           `json:"error"`
-	OccurredAt        pgtype.Timestamp `json:"occurred_at"`
+	FailureID         int64              `json:"failure_id"`
+	DomainID          pgtype.UUID        `json:"domain_id"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	Distinguishedname string             `json:"distinguishedname"`
+	UsnChanged        pgtype.Int8        `json:"usn_changed"`
+	Error             string             `json:"error"`
+	OccurredAt        pgtype.Timestamptz `json:"occurred_at"`
 }

@@ -51,11 +51,14 @@ func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error
 	}
 	defer ad.Close()
 
-	snapshots := snapshot.NewService()
+	snapshots := snapshot.NewService(cfg.AttributeExclude...)
+	if len(cfg.AttributeExclude) > 0 {
+		slog.Info("excluding attributes from snapshots", "attributes", cfg.AttributeExclude)
+	}
 	source := &poller.ADSource{AD: ad, Snapshots: snapshots}
 	store := &poller.PGStore{
 		Pool:       db.Pool(),
-		Versioning: versioning.NewService(db.Client(), snapshots, ad.DomainId, ad.SchemaRegistry),
+		Versioning: versioning.NewService(ad.DomainId, ad.SchemaRegistry),
 		DomainID:   ad.DomainId,
 		DomainName: ad.RootDSE.DefaultNamingContext,
 	}

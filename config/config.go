@@ -28,6 +28,9 @@ type ADSpyConfiguration struct {
 	PageSize      uint32        // optional: LDAP page size, defaults to 1000
 	PollInterval  time.Duration // optional: delay between poll cycles, defaults to 5s
 	LogLevel      slog.Level    // optional: debug, info, warn or error; defaults to info
+	// AttributeExclude lists attributes to leave out of snapshots and diffs.
+	// Optional; nothing is excluded by default.
+	AttributeExclude []string
 }
 
 func LoadEnvConfig(configName string) ADSpyConfiguration {
@@ -49,19 +52,20 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 	}
 
 	return ADSpyConfiguration{
-		BaseDN:        os.Getenv("LDAP_BASEDN"),
-		DcFQDN:        os.Getenv("LDAP_DCFQDN"),
-		Username:      os.Getenv("LDAP_USERNAME"),
-		Password:      os.Getenv("LDAP_PASSWORD"),
-		KeytabFile:    os.Getenv("LDAP_KEYTAB_FILE"),
-		Realm:         os.Getenv("LDAP_REALM"),
-		TLSCAFile:     os.Getenv("LDAP_TLS_CA_FILE"),
-		TLSSkipVerify: boolEnv("LDAP_TLS_SKIP_VERIFY", false),
-		ManagementDsn: os.Getenv("DB_MANAGEMENT_DSN"),
-		AdSpyDsn:      os.Getenv("DB_ADSPY_DSN"),
-		PageSize:      pageSize,
-		PollInterval:  durationEnv("POLL_INTERVAL", 5*time.Second),
-		LogLevel:      logLevelEnv("LOG_LEVEL", slog.LevelInfo),
+		BaseDN:           os.Getenv("LDAP_BASEDN"),
+		DcFQDN:           os.Getenv("LDAP_DCFQDN"),
+		Username:         os.Getenv("LDAP_USERNAME"),
+		Password:         os.Getenv("LDAP_PASSWORD"),
+		KeytabFile:       os.Getenv("LDAP_KEYTAB_FILE"),
+		Realm:            os.Getenv("LDAP_REALM"),
+		TLSCAFile:        os.Getenv("LDAP_TLS_CA_FILE"),
+		TLSSkipVerify:    boolEnv("LDAP_TLS_SKIP_VERIFY", false),
+		ManagementDsn:    os.Getenv("DB_MANAGEMENT_DSN"),
+		AdSpyDsn:         os.Getenv("DB_ADSPY_DSN"),
+		PageSize:         pageSize,
+		PollInterval:     durationEnv("POLL_INTERVAL", 5*time.Second),
+		LogLevel:         logLevelEnv("LOG_LEVEL", slog.LevelInfo),
+		AttributeExclude: listEnv("ATTRIBUTE_EXCLUDE"),
 	}
 }
 
@@ -69,6 +73,17 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 func (c ADSpyConfiguration) SetupLogging() {
 	handler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: c.LogLevel})
 	slog.SetDefault(slog.New(handler))
+}
+
+// listEnv reads a comma-separated list, dropping empty items.
+func listEnv(name string) []string {
+	var items []string
+	for _, item := range strings.Split(os.Getenv(name), ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }
 
 func boolEnv(name string, fallback bool) bool {

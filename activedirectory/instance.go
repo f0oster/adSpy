@@ -141,7 +141,7 @@ func (ad *ActiveDirectoryInstance) loadSchema() error {
 }
 
 func (ad *ActiveDirectoryInstance) registerAttributeSchema(entry *ldap.Entry) error {
-	objectGUID, err := uuid.FromBytes(entry.GetRawAttributeValue("objectGUID"))
+	objectGUID, err := transformers.ADGuidToUUID(entry.GetRawAttributeValue("objectGUID"))
 	if err != nil {
 		return fmt.Errorf("failed to parse objectGUID of %s: %w", entry.DN, err)
 	}
@@ -292,7 +292,16 @@ func (ad *ActiveDirectoryInstance) SearchChanges(
 		[]string{}, // Fetch all attributes
 		[]ldap.Control{sdFlagsControl, ldap.NewControlMicrosoftShowDeleted()},
 	)
-	return ad.searchPaged(req, handle)
+	return ad.searchPaged(req, func(entries []*ldap.Entry) error {
+		// Attributes with more values than the server returns at once come
+		// back partially; fetch the rest before the entries are parsed.
+		for _, entry := range entries {
+			if err := expandRangedAttributes(entry, ad.fetchRange); err != nil {
+				return fmt.Errorf("range retrieval for %s: %w", entry.DN, err)
+			}
+		}
+		return handle(entries)
+	})
 }
 
 // searchPaged runs req with the paged results control and passes each page

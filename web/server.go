@@ -80,7 +80,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/objects", s.handleListObjects)
 	s.mux.HandleFunc("GET /api/objects/{id}", s.handleGetObject)
 	s.mux.HandleFunc("GET /api/objects/{id}/timeline", s.handleGetObjectTimeline)
-	s.mux.HandleFunc("GET /api/objects/{id}/versions/{usn}/changes", s.handleGetVersionChanges)
+	s.mux.HandleFunc("GET /api/versions/{id}/changes", s.handleGetVersionChanges)
 	s.mux.HandleFunc("POST /api/sddiff", s.handleSDDiff)
 	s.mux.HandleFunc("GET /api/object-types", s.handleGetObjectTypes)
 

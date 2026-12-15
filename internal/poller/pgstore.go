@@ -108,7 +108,10 @@ func (s *PGStore) ApplyPage(ctx context.Context, page Page, commit *Commit) (int
 	}
 	defer tx.Rollback(ctx)
 
-	applyFailures, err := s.Versioning.Apply(ctx, tx, page.Snapshots)
+	applyFailures, err := s.Versioning.Apply(ctx, tx, page.Snapshots, versioning.Options{
+		Baseline:     page.Baseline,
+		InvocationID: page.InvocationID,
+	})
 	if err != nil {
 		return 0, err
 	}

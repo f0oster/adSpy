@@ -20,12 +20,12 @@ WHERE deleted_at IS NULL
 `
 
 type CountObjectsForWebParams struct {
-	Column1 string `json:"column_1"`
-	Column2 string `json:"column_2"`
+	ObjectType string `json:"object_type"`
+	Search     string `json:"search"`
 }
 
 func (q *Queries) CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countObjectsForWeb, arg.Column1, arg.Column2)
+	row := q.db.QueryRow(ctx, countObjectsForWeb, arg.ObjectType, arg.Search)
 	var total int64
 	err := row.Scan(&total)
 	return total, err
@@ -38,11 +38,11 @@ WHERE object_id = $1
 `
 
 type GetObjectByIDRow struct {
-	ObjectID          pgtype.UUID      `json:"object_id"`
-	ObjectType        string           `json:"object_type"`
-	Distinguishedname string           `json:"distinguishedname"`
-	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
-	DeletedAt         pgtype.Timestamp `json:"deleted_at"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	Distinguishedname string             `json:"distinguishedname"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
 func (q *Queries) GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetObjectByIDRow, error) {
@@ -59,17 +59,20 @@ func (q *Queries) GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetO
 }
 
 const getObjectTimeline = `-- name: GetObjectTimeline :many
-SELECT usn_changed, timestamp, attributes_snapshot, modified_by
+SELECT version_id, usn_changed, change_type, observed_at, when_changed, attributes_snapshot, modified_by
 FROM ObjectVersions
 WHERE object_id = $1
-ORDER BY usn_changed DESC
+ORDER BY version_id DESC
 `
 
 type GetObjectTimelineRow struct {
-	UsnChanged         int64            `json:"usn_changed"`
-	Timestamp          pgtype.Timestamp `json:"timestamp"`
-	AttributesSnapshot []byte           `json:"attributes_snapshot"`
-	ModifiedBy         pgtype.Text      `json:"modified_by"`
+	VersionID          int64              `json:"version_id"`
+	UsnChanged         int64              `json:"usn_changed"`
+	ChangeType         string             `json:"change_type"`
+	ObservedAt         pgtype.Timestamptz `json:"observed_at"`
+	WhenChanged        pgtype.Timestamptz `json:"when_changed"`
+	AttributesSnapshot []byte             `json:"attributes_snapshot"`
+	ModifiedBy         pgtype.Text        `json:"modified_by"`
 }
 
 func (q *Queries) GetObjectTimeline(ctx context.Context, objectID pgtype.UUID) ([]GetObjectTimelineRow, error) {
@@ -82,8 +85,11 @@ func (q *Queries) GetObjectTimeline(ctx context.Context, objectID pgtype.UUID) (
 	for rows.Next() {
 		var i GetObjectTimelineRow
 		if err := rows.Scan(
+			&i.VersionID,
 			&i.UsnChanged,
-			&i.Timestamp,
+			&i.ChangeType,
+			&i.ObservedAt,
+			&i.WhenChanged,
 			&i.AttributesSnapshot,
 			&i.ModifiedBy,
 		); err != nil {
@@ -125,29 +131,26 @@ func (q *Queries) GetObjectTypes(ctx context.Context) ([]string, error) {
 }
 
 const getVersionChanges = `-- name: GetVersionChanges :many
-SELECT ac.attribute_schema_id, s.ldap_display_name, ac.old_value, ac.new_value, ac.timestamp, s.is_single_valued
+SELECT ac.attribute_schema_id, s.ldap_display_name, s.is_single_valued,
+       ac.old_value, ac.new_value, ac.added_values, ac.removed_values
 FROM AttributeChanges ac
 JOIN AttributeSchemas s ON ac.attribute_schema_id = s.object_guid
-WHERE ac.object_id = $1 AND ac.usn_changed = $2
+WHERE ac.version_id = $1
 ORDER BY s.ldap_display_name
 `
 
-type GetVersionChangesParams struct {
-	ObjectID   pgtype.UUID `json:"object_id"`
-	UsnChanged int64       `json:"usn_changed"`
-}
-
 type GetVersionChangesRow struct {
-	AttributeSchemaID pgtype.UUID      `json:"attribute_schema_id"`
-	LdapDisplayName   string           `json:"ldap_display_name"`
-	OldValue          []byte           `json:"old_value"`
-	NewValue          []byte           `json:"new_value"`
-	Timestamp         pgtype.Timestamp `json:"timestamp"`
-	IsSingleValued    bool             `json:"is_single_valued"`
+	AttributeSchemaID pgtype.UUID `json:"attribute_schema_id"`
+	LdapDisplayName   string      `json:"ldap_display_name"`
+	IsSingleValued    bool        `json:"is_single_valued"`
+	OldValue          []byte      `json:"old_value"`
+	NewValue          []byte      `json:"new_value"`
+	AddedValues       []byte      `json:"added_values"`
+	RemovedValues     []byte      `json:"removed_values"`
 }
 
-func (q *Queries) GetVersionChanges(ctx context.Context, arg GetVersionChangesParams) ([]GetVersionChangesRow, error) {
-	rows, err := q.db.Query(ctx, getVersionChanges, arg.ObjectID, arg.UsnChanged)
+func (q *Queries) GetVersionChanges(ctx context.Context, versionID int64) ([]GetVersionChangesRow, error) {
+	rows, err := q.db.Query(ctx, getVersionChanges, versionID)
 	if err != nil {
 		return nil, err
 	}
@@ -158,10 +161,11 @@ func (q *Queries) GetVersionChanges(ctx context.Context, arg GetVersionChangesPa
 		if err := rows.Scan(
 			&i.AttributeSchemaID,
 			&i.LdapDisplayName,
+			&i.IsSingleValued,
 			&i.OldValue,
 			&i.NewValue,
-			&i.Timestamp,
-			&i.IsSingleValued,
+			&i.AddedValues,
+			&i.RemovedValues,
 		); err != nil {
 			return nil, err
 		}
@@ -180,30 +184,30 @@ WHERE deleted_at IS NULL
   AND ($1::text = '' OR object_type = $1)
   AND ($2::text = '' OR distinguishedName ILIKE '%' || $2 || '%')
 ORDER BY updated_at DESC
-LIMIT $3 OFFSET $4
+LIMIT $4 OFFSET $3
 `
 
 type ListObjectsForWebParams struct {
-	Column1 string `json:"column_1"`
-	Column2 string `json:"column_2"`
-	Limit   int32  `json:"limit"`
-	Offset  int32  `json:"offset"`
+	ObjectType string `json:"object_type"`
+	Search     string `json:"search"`
+	RowOffset  int32  `json:"row_offset"`
+	RowLimit   int32  `json:"row_limit"`
 }
 
 type ListObjectsForWebRow struct {
-	ObjectID          pgtype.UUID      `json:"object_id"`
-	ObjectType        string           `json:"object_type"`
-	Distinguishedname string           `json:"distinguishedname"`
-	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
-	DeletedAt         pgtype.Timestamp `json:"deleted_at"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	Distinguishedname string             `json:"distinguishedname"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
 func (q *Queries) ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error) {
 	rows, err := q.db.Query(ctx, listObjectsForWeb,
-		arg.Column1,
-		arg.Column2,
-		arg.Limit,
-		arg.Offset,
+		arg.ObjectType,
+		arg.Search,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

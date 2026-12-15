@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"f0oster/adspy/database/sqlcgen"
 	"f0oster/adspy/web/sddiff"
@@ -31,19 +32,28 @@ type ObjectListResponse struct {
 }
 
 type TimelineEntry struct {
-	USNChanged int64           `json:"usn_changed"`
-	Timestamp  string          `json:"timestamp"`
-	Snapshot   json.RawMessage `json:"snapshot"`
-	ModifiedBy string          `json:"modified_by,omitempty"`
+	VersionID  int64  `json:"version_id"`
+	USNChanged int64  `json:"usn_changed"`
+	ChangeType string `json:"change_type"`
+	// ObservedAt is when the poller saw this state.
+	ObservedAt string `json:"observed_at"`
+	// WhenChanged is the object's whenChanged attribute at that point.
+	WhenChanged string          `json:"when_changed,omitempty"`
+	Snapshot    json.RawMessage `json:"snapshot"`
+	ModifiedBy  string          `json:"modified_by,omitempty"`
 }
 
+// AttributeChange is one attribute that differs between a version and the
+// one before. A single-valued attribute carries old_value and new_value; a
+// multi-valued attribute carries the values added and removed.
 type AttributeChange struct {
 	SchemaID       string          `json:"schema_id"`
 	Attribute      string          `json:"attribute"`
-	OldValue       json.RawMessage `json:"old_value"`
-	NewValue       json.RawMessage `json:"new_value"`
-	Timestamp      string          `json:"timestamp"`
 	IsSingleValued bool            `json:"is_single_valued"`
+	OldValue       json.RawMessage `json:"old_value,omitempty"`
+	NewValue       json.RawMessage `json:"new_value,omitempty"`
+	Added          json.RawMessage `json:"added,omitempty"`
+	Removed        json.RawMessage `json:"removed,omitempty"`
 }
 
 type SDDiffRequest struct {
@@ -71,11 +81,11 @@ func parseUUID(s string) (pgtype.UUID, error) {
 	return pgtype.UUID{Bytes: id, Valid: true}, nil
 }
 
-func formatTimestamp(ts pgtype.Timestamp) string {
+func formatTimestamp(ts pgtype.Timestamptz) string {
 	if !ts.Valid {
 		return ""
 	}
-	return ts.Time.Format("2006-01-02T15:04:05Z")
+	return ts.Time.UTC().Format(time.RFC3339)
 }
 
 func formatUUID(id pgtype.UUID) string {
@@ -112,10 +122,10 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 
 	// Get objects
 	rows, err := queries.ListObjectsForWeb(ctx, sqlcgen.ListObjectsForWebParams{
-		Column1: typeFilter,
-		Column2: dnSearch,
-		Limit:   int32(limit),
-		Offset:  int32(offset),
+		ObjectType: typeFilter,
+		Search:     dnSearch,
+		RowLimit:   int32(limit),
+		RowOffset:  int32(offset),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to list objects")
@@ -124,8 +134,8 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 
 	// Get total count
 	total, err := queries.CountObjectsForWeb(ctx, sqlcgen.CountObjectsForWebParams{
-		Column1: typeFilter,
-		Column2: dnSearch,
+		ObjectType: typeFilter,
+		Search:     dnSearch,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to count objects")
@@ -207,9 +217,12 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 	timeline := make([]TimelineEntry, 0, len(rows))
 	for _, row := range rows {
 		entry := TimelineEntry{
-			USNChanged: row.UsnChanged,
-			Timestamp:  formatTimestamp(row.Timestamp),
-			Snapshot:   row.AttributesSnapshot,
+			VersionID:   row.VersionID,
+			USNChanged:  row.UsnChanged,
+			ChangeType:  row.ChangeType,
+			ObservedAt:  formatTimestamp(row.ObservedAt),
+			WhenChanged: formatTimestamp(row.WhenChanged),
+			Snapshot:    row.AttributesSnapshot,
 		}
 		if row.ModifiedBy.Valid {
 			entry.ModifiedBy = row.ModifiedBy.String
@@ -222,26 +235,15 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleGetVersionChanges(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	idStr := r.PathValue("id")
-	usnStr := r.PathValue("usn")
 
-	objectID, err := parseUUID(idStr)
+	versionID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid object ID")
-		return
-	}
-
-	usn, err := strconv.ParseInt(usnStr, 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid USN")
+		writeError(w, http.StatusBadRequest, "Invalid version ID")
 		return
 	}
 
 	queries := sqlcgen.New(s.db.Pool())
-	rows, err := queries.GetVersionChanges(ctx, sqlcgen.GetVersionChangesParams{
-		ObjectID:   objectID,
-		UsnChanged: usn,
-	})
+	rows, err := queries.GetVersionChanges(ctx, versionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to get changes")
 		return
@@ -252,10 +254,11 @@ func (s *Server) handleGetVersionChanges(w http.ResponseWriter, r *http.Request)
 		change := AttributeChange{
 			SchemaID:       formatUUID(row.AttributeSchemaID),
 			Attribute:      row.LdapDisplayName,
+			IsSingleValued: row.IsSingleValued,
 			OldValue:       row.OldValue,
 			NewValue:       row.NewValue,
-			Timestamp:      formatTimestamp(row.Timestamp),
-			IsSingleValued: row.IsSingleValued,
+			Added:          row.AddedValues,
+			Removed:        row.RemovedValues,
 		}
 		changes = append(changes, change)
 	}

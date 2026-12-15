@@ -28,6 +28,9 @@ type Snapshot struct {
 	// Key: attribute name, Value: attribute values as string slice
 	Attributes map[string][]string
 
-	// Timestamp records when this snapshot was created
-	Timestamp time.Time
+	// ObservedAt records when the poller saw this state
+	ObservedAt time.Time
+
+	// WhenChanged is the object's whenChanged attribute, if it has one
+	WhenChanged *time.Time
 }

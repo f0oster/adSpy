@@ -1,3 +1,4 @@
+// Package versioning turns snapshots into versions and change rows.
 package versioning
 
 import (
@@ -6,37 +7,53 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"f0oster/adspy/activedirectory/schema"
-	"f0oster/adspy/database"
+	"f0oster/adspy/database/sqlcgen"
 	"f0oster/adspy/diff"
 	"f0oster/adspy/snapshot"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// ModifiedBySystem is recorded as the author of a version until changes can
+// be attributed to the principal that made them.
+const ModifiedBySystem = "system"
+
+// Change types recorded on a version.
+const (
+	// ChangeBaseline is the first sight of an object during a full sync: it
+	// already existed, and this is the state it was found in.
+	ChangeBaseline = "baseline"
+	// ChangeCreated is the first sight of an object after the full sync.
+	ChangeCreated = "created"
+	// ChangeModified is a new state of a known object.
+	ChangeModified = "modified"
+	// ChangeMoved is a new state whose distinguished name differs, which
+	// covers both a move and a rename.
+	ChangeMoved = "moved"
 )
 
 // Service handles versioning business logic for Active Directory objects.
-// It orchestrates snapshot comparison, version creation, and change tracking.
 type Service struct {
-	dbClient        *database.DBClient
-	snapshotService *snapshot.Service
-	domainID        uuid.UUID
-	schemaRegistry  *schema.SchemaRegistry
+	domainID       uuid.UUID
+	schemaRegistry *schema.SchemaRegistry
 }
 
-func NewService(
-	client *database.DBClient,
-	snapSvc *snapshot.Service,
-	domainID uuid.UUID,
-	schemaRegistry *schema.SchemaRegistry,
-) *Service {
-	return &Service{
-		dbClient:        client,
-		snapshotService: snapSvc,
-		domainID:        domainID,
-		schemaRegistry:  schemaRegistry,
-	}
+func NewService(domainID uuid.UUID, schemaRegistry *schema.SchemaRegistry) *Service {
+	return &Service{domainID: domainID, schemaRegistry: schemaRegistry}
+}
+
+// Options describe the sync a batch of snapshots belongs to.
+type Options struct {
+	// Baseline is set during a full sync. Objects seen for the first time
+	// are then recorded as existing state, not as creations.
+	Baseline bool
+	// InvocationID identifies the domain controller the USNs came from.
+	InvocationID uuid.UUID
 }
 
 // Failure describes a snapshot that could not be applied.
@@ -51,7 +68,7 @@ type Failure struct {
 // rolled back, it is returned as a Failure, and the rest of the batch still
 // goes ahead. An error is returned only when the transaction itself can no
 // longer be used.
-func (s *Service) Apply(ctx context.Context, tx pgx.Tx, snapshots []*snapshot.Snapshot) ([]Failure, error) {
+func (s *Service) Apply(ctx context.Context, tx pgx.Tx, snapshots []*snapshot.Snapshot, opts Options) ([]Failure, error) {
 	var failures []Failure
 
 	for _, snap := range snapshots {
@@ -60,7 +77,7 @@ func (s *Service) Apply(ctx context.Context, tx pgx.Tx, snapshots []*snapshot.Sn
 			return failures, fmt.Errorf("failed to create savepoint: %w", err)
 		}
 
-		if err := s.processSnapshot(ctx, savepoint, snap); err != nil {
+		if err := s.processSnapshot(ctx, sqlcgen.New(savepoint), snap, opts); err != nil {
 			if rollbackErr := savepoint.Rollback(ctx); rollbackErr != nil {
 				return failures, fmt.Errorf("failed to roll back %s: %w", snap.DN, errors.Join(err, rollbackErr))
 			}
@@ -79,149 +96,183 @@ func (s *Service) Apply(ctx context.Context, tx pgx.Tx, snapshots []*snapshot.Sn
 	return failures, nil
 }
 
-// processSnapshot handles a single snapshot within a transaction.
-// Business logic: Determines whether this is a new object or an update.
-func (s *Service) processSnapshot(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot) error {
-	// Upsert the object record
-	currentUSN, err := s.dbClient.UpsertObject(
-		ctx, tx,
-		snap.ObjectGUID,
-		snap.ObjectType,
-		snap.DN,
-		s.domainID,
-	)
-	if err != nil {
-		return fmt.Errorf("upsert object failed: %w", err)
-	}
+func pgUUID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
 
-	// Business decision: New object (no current USN) or existing object?
-	if currentUSN == nil {
-		return s.createInitialVersion(ctx, tx, snap)
+// processSnapshot decides what a snapshot means for the stored object: a
+// first version, a new version, or nothing.
+func (s *Service) processSnapshot(ctx context.Context, q *sqlcgen.Queries, snap *snapshot.Snapshot, opts Options) error {
+	state, err := q.GetObjectState(ctx, pgUUID(snap.ObjectGUID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.createObject(ctx, q, snap, opts)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to load object: %w", err)
 	}
 
 	// This exact state has been applied before, for example when a sync is
 	// repeated after an interruption.
-	if *currentUSN == snap.USNChanged {
+	if state.LastProcessedUsn.Valid && state.LastProcessedUsn.Int64 == snap.USNChanged {
 		return nil
 	}
-
-	// Existing object - check for changes
-	return s.updateIfChanged(ctx, tx, snap, *currentUSN)
-}
-
-// createInitialVersion creates the first version for a new object.
-// Business logic: New objects always get an initial version.
-func (s *Service) createInitialVersion(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot) error {
-	snapshotJSON, err := json.Marshal(snap.Attributes)
-	if err != nil {
-		return fmt.Errorf("failed to marshal attributes: %w", err)
+	if !state.CurrentVersionID.Valid {
+		return fmt.Errorf("object %s has no current version", snap.ObjectGUID)
 	}
 
-	// Create new version using the object's USN
-	if err := s.dbClient.CreateVersion(
-		ctx, tx,
-		snap.ObjectGUID,
-		snap.USNChanged,
-		snap.Timestamp,
-		snapshotJSON,
-		ModifiedBySystem,
-	); err != nil {
-		return fmt.Errorf("failed to create version: %w", err)
-	}
-
-	// Update object to point to this version's USN
-	if err := s.dbClient.UpdateLastProcessedUSN(ctx, tx, snap.USNChanged, snap.ObjectGUID); err != nil {
-		return fmt.Errorf("failed to update current USN: %w", err)
-	}
-
-	slog.Debug("created object", "object", snap.ObjectGUID, "dn", snap.DN, "usn", snap.USNChanged)
-	return nil
-}
-
-// updateIfChanged checks if the snapshot differs from the previous version.
-// Business logic: Only create a new version if attributes actually changed.
-func (s *Service) updateIfChanged(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot, currentUSN int64) error {
-	// Load previous snapshot from database using composite key
-	previousJSON, err := s.dbClient.GetVersionSnapshot(ctx, tx, snap.ObjectGUID, currentUSN)
+	previousJSON, err := q.GetVersionSnapshot(ctx, state.CurrentVersionID.Int64)
 	if err != nil {
 		return fmt.Errorf("failed to load previous snapshot: %w", err)
 	}
-
-	var previousAttributes map[string][]string
-	if err := json.Unmarshal(previousJSON, &previousAttributes); err != nil {
+	var previous map[string][]string
+	if err := json.Unmarshal(previousJSON, &previous); err != nil {
 		return fmt.Errorf("failed to unmarshal previous snapshot: %w", err)
 	}
 
-	// Business logic: Compare snapshots to detect changes
-	changes := s.snapshotService.CompareSnapshots(previousAttributes, snap.Attributes)
-
-	// Business decision: No changes = no new version needed
+	changes := diff.FindChanges(previous, snap.Attributes, s.isSingleValued)
 	if len(changes) == 0 {
-		return nil
+		// Nothing that is tracked differs. Remember the USN so the object is
+		// skipped if this page is delivered again.
+		return q.UpdateObjectUSN(ctx, sqlcgen.UpdateObjectUSNParams{
+			ObjectID:         pgUUID(snap.ObjectGUID),
+			LastProcessedUsn: pgtype.Int8{Int64: snap.USNChanged, Valid: true},
+		})
 	}
 
-	snapshotJSON, err := json.Marshal(snap.Attributes)
+	changeType := ChangeModified
+	// A deleted object's DN changes too, when it moves to Deleted Objects.
+	// Deletions are not tracked as such yet, so that stays a modification.
+	if !snap.IsDeleted && !strings.EqualFold(state.Distinguishedname, snap.DN) {
+		changeType = ChangeMoved
+	}
+
+	versionID, err := s.insertVersion(ctx, q, snap, changeType, opts)
 	if err != nil {
-		return fmt.Errorf("failed to marshal attributes: %w", err)
+		return err
 	}
-
-	// Create new version using the snapshot's USN
-	if err := s.dbClient.CreateVersion(
-		ctx, tx,
-		snap.ObjectGUID,
-		snap.USNChanged,
-		snap.Timestamp,
-		snapshotJSON,
-		ModifiedBySystem,
-	); err != nil {
-		return fmt.Errorf("failed to create new version: %w", err)
-	}
-
-	// Update current USN pointer
-	if err := s.dbClient.UpdateLastProcessedUSN(ctx, tx, snap.USNChanged, snap.ObjectGUID); err != nil {
-		return fmt.Errorf("failed to update current USN: %w", err)
-	}
-
-	// Record individual attribute changes
-	recorded := 0
 	for _, change := range changes {
-		if err := s.recordChange(ctx, tx, snap, change); err != nil {
+		if err := s.recordChange(ctx, q, versionID, snap, change); err != nil {
 			return err
 		}
-		recorded++
 	}
 
-	slog.Debug("updated object", "object", snap.ObjectGUID, "dn", snap.DN, "changes", recorded, "usn", snap.USNChanged)
+	slog.Debug("updated object", "object", snap.ObjectGUID, "dn", snap.DN, "changes", len(changes), "usn", snap.USNChanged)
 	return nil
 }
 
-func (s *Service) recordChange(ctx context.Context, tx pgx.Tx, snap *snapshot.Snapshot, change diff.AttributeChange) error {
-	// Look up attribute schema ID from the schema registry
+func (s *Service) createObject(ctx context.Context, q *sqlcgen.Queries, snap *snapshot.Snapshot, opts Options) error {
+	if err := q.InsertObject(ctx, sqlcgen.InsertObjectParams{
+		ObjectID:          pgUUID(snap.ObjectGUID),
+		ObjectType:        snap.ObjectType,
+		DistinguishedName: snap.DN,
+		DomainID:          pgUUID(s.domainID),
+	}); err != nil {
+		return fmt.Errorf("failed to insert object: %w", err)
+	}
+
+	changeType := ChangeCreated
+	if opts.Baseline {
+		changeType = ChangeBaseline
+	}
+	if _, err := s.insertVersion(ctx, q, snap, changeType, opts); err != nil {
+		return err
+	}
+
+	slog.Debug("created object", "object", snap.ObjectGUID, "dn", snap.DN, "usn", snap.USNChanged, "change_type", changeType)
+	return nil
+}
+
+// insertVersion stores a version and makes it the object's current one.
+func (s *Service) insertVersion(
+	ctx context.Context, q *sqlcgen.Queries, snap *snapshot.Snapshot, changeType string, opts Options,
+) (int64, error) {
+	snapshotJSON, err := json.Marshal(snap.Attributes)
+	if err != nil {
+		return 0, fmt.Errorf("failed to marshal attributes: %w", err)
+	}
+
+	whenChanged := pgtype.Timestamptz{}
+	if snap.WhenChanged != nil {
+		whenChanged = pgtype.Timestamptz{Time: *snap.WhenChanged, Valid: true}
+	}
+
+	versionID, err := q.InsertVersion(ctx, sqlcgen.InsertVersionParams{
+		ObjectID:           pgUUID(snap.ObjectGUID),
+		UsnChanged:         snap.USNChanged,
+		DcInvocationID:     pgtype.UUID{Bytes: opts.InvocationID, Valid: opts.InvocationID != uuid.Nil},
+		ChangeType:         changeType,
+		ObservedAt:         pgtype.Timestamptz{Time: snap.ObservedAt, Valid: true},
+		WhenChanged:        whenChanged,
+		AttributesSnapshot: snapshotJSON,
+		ModifiedBy:         pgtype.Text{String: ModifiedBySystem, Valid: true},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to create version: %w", err)
+	}
+
+	if err := q.UpdateObjectVersion(ctx, sqlcgen.UpdateObjectVersionParams{
+		ObjectID:          pgUUID(snap.ObjectGUID),
+		ObjectType:        snap.ObjectType,
+		DistinguishedName: snap.DN,
+		LastProcessedUsn:  pgtype.Int8{Int64: snap.USNChanged, Valid: true},
+		CurrentVersionID:  pgtype.Int8{Int64: versionID, Valid: true},
+	}); err != nil {
+		return 0, fmt.Errorf("failed to update object: %w", err)
+	}
+	return versionID, nil
+}
+
+func (s *Service) isSingleValued(name string) bool {
+	attrSchema, ok := s.schemaRegistry.GetAttributeSchema(name)
+	return ok && attrSchema.AttributeIsSingleValued
+}
+
+func (s *Service) recordChange(
+	ctx context.Context, q *sqlcgen.Queries, versionID int64, snap *snapshot.Snapshot, change diff.AttributeChange,
+) error {
 	attrSchema, ok := s.schemaRegistry.GetAttributeSchema(change.Name)
 	if !ok {
 		slog.Warn("unknown attribute, skipping change record", "attribute", change.Name, "dn", snap.DN)
 		return nil
 	}
 
-	oldJSON, err := json.Marshal(change.Old)
-	if err != nil {
-		return fmt.Errorf("failed to marshal old value for %s: %w", change.Name, err)
-	}
-	newJSON, err := json.Marshal(change.New)
-	if err != nil {
-		return fmt.Errorf("failed to marshal new value for %s: %w", change.Name, err)
+	params := sqlcgen.InsertAttributeChangeParams{
+		VersionID:         versionID,
+		AttributeSchemaID: pgUUID(attrSchema.ObjectGUID),
 	}
 
-	if err := s.dbClient.RecordAttributeChange(
-		ctx, tx,
-		snap.ObjectGUID,
-		snap.USNChanged,
-		attrSchema.ObjectGUID,
-		oldJSON,
-		newJSON,
-		snap.Timestamp,
-	); err != nil {
+	var err error
+	if change.MultiValued {
+		if params.AddedValues, err = marshalValues(change.Added, true); err != nil {
+			return fmt.Errorf("failed to marshal added values for %s: %w", change.Name, err)
+		}
+		if params.RemovedValues, err = marshalValues(change.Removed, true); err != nil {
+			return fmt.Errorf("failed to marshal removed values for %s: %w", change.Name, err)
+		}
+	} else {
+		if params.OldValue, err = marshalValues(change.Old, false); err != nil {
+			return fmt.Errorf("failed to marshal old value for %s: %w", change.Name, err)
+		}
+		if params.NewValue, err = marshalValues(change.New, false); err != nil {
+			return fmt.Errorf("failed to marshal new value for %s: %w", change.Name, err)
+		}
+	}
+
+	if err := q.InsertAttributeChange(ctx, params); err != nil {
 		return fmt.Errorf("failed to record attribute change for %s: %w", change.Name, err)
 	}
 	return nil
+}
+
+// marshalValues encodes values as a JSON array. A nil slice becomes SQL NULL,
+// meaning the attribute was absent, unless emptyAsArray asks for an empty
+// array instead.
+func marshalValues(values []string, emptyAsArray bool) ([]byte, error) {
+	if values == nil {
+		if emptyAsArray {
+			return []byte("[]"), nil
+		}
+		return nil, nil
+	}
+	return json.Marshal(values)
 }

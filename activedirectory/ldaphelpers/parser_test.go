@@ -37,7 +37,7 @@ func TestParseAttribute_NormalizerErrorKeepsValueAsBase64(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{base64.StdEncoding.EncodeToString(raw)}
+	want := []string{transformers.Base64Tag + base64.StdEncoding.EncodeToString(raw)}
 	if !reflect.DeepEqual(parsed.NormalizedValue.Values, want) {
 		t.Errorf("got %v, want %v", parsed.NormalizedValue.Values, want)
 	}
@@ -51,7 +51,7 @@ func TestParseAttribute_BinaryInTextSyntaxKeepsValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{base64.StdEncoding.EncodeToString(raw)}
+	want := []string{transformers.Base64Tag + base64.StdEncoding.EncodeToString(raw)}
 	if !reflect.DeepEqual(parsed.NormalizedValue.Values, want) {
 		t.Errorf("got %v, want %v", parsed.NormalizedValue.Values, want)
 	}

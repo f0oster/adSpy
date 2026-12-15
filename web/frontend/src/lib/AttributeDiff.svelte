@@ -3,30 +3,27 @@
     import SecurityDescriptorDiff from './SecurityDescriptorDiff.svelte';
     import MultiValueDiff from './MultiValueDiff.svelte';
     import type { AttributeChange } from './types';
-    import { formatValue, isSecurityDescriptor, getBase64Value, shouldShowAsMultiValued, getErrorMessage } from './utils';
+    import { formatValue, isSecurityDescriptor, getBase64Value, getErrorMessage } from './utils';
 
     interface Props {
-        objectId: string;
-        usn: number;
+        versionId: number;
     }
 
-    let { objectId, usn }: Props = $props();
+    let { versionId }: Props = $props();
 
     let changes: AttributeChange[] = $state([]);
     let loading = $state(true);
     let error: string | null = $state(null);
 
     $effect(() => {
-        if (objectId && usn) {
-            loadChanges(objectId, usn);
-        }
+        loadChanges(versionId);
     });
 
-    async function loadChanges(objId: string, usnVal: number) {
+    async function loadChanges(id: number) {
         loading = true;
         error = null;
         try {
-            changes = await fetchVersionChanges(objId, usnVal);
+            changes = await fetchVersionChanges(id);
         } catch (e) {
             error = getErrorMessage(e);
             changes = [];
@@ -64,11 +61,11 @@
                                     newValue={getBase64Value(change.new_value)}
                                 />
                             </td>
-                        {:else if shouldShowAsMultiValued(change)}
+                        {:else if !change.is_single_valued}
                             <td colspan="3" class="special-cell">
                                 <MultiValueDiff
-                                    oldValue={change.old_value}
-                                    newValue={change.new_value}
+                                    added={change.added ?? []}
+                                    removed={change.removed ?? []}
                                 />
                             </td>
                         {:else}

@@ -12,17 +12,31 @@ export interface ObjectsResponse {
   total: number;
 }
 
+export type ChangeType = 'baseline' | 'created' | 'modified' | 'moved';
+
 export interface TimelineEntry {
+  version_id: number;
   usn_changed: number;
-  timestamp: string;
+  change_type: ChangeType;
+  /** When the poller saw this state. */
+  observed_at: string;
+  /** The object's whenChanged attribute at that point. */
+  when_changed?: string;
   modified_by?: string;
 }
 
+/**
+ * One attribute that differs between a version and the one before.
+ * Single-valued attributes carry old_value and new_value; multi-valued
+ * attributes carry the values added and removed.
+ */
 export interface AttributeChange {
   attribute: string;
-  old_value: unknown;
-  new_value: unknown;
   is_single_valued: boolean;
+  old_value?: string[] | null;
+  new_value?: string[] | null;
+  added?: string[] | null;
+  removed?: string[] | null;
 }
 
 export interface SIDInfo {

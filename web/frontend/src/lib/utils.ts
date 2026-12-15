@@ -56,63 +56,6 @@ export function getBase64Value(value: unknown): string {
   return '';
 }
 
-export interface ArrayDiffResult {
-  added: string[];
-  removed: string[];
-  unchanged: string[];
-}
-
-function isMultiValuedChange(oldValue: unknown, newValue: unknown): boolean {
-  const oldLen = Array.isArray(oldValue) ? oldValue.length : 0;
-  const newLen = Array.isArray(newValue) ? newValue.length : 0;
-  return oldLen > 1 || newLen > 1 || (oldLen >= 1 && newLen >= 1);
-}
-
-export function shouldShowAsMultiValued(change: { is_single_valued?: boolean; old_value: unknown; new_value: unknown }): boolean {
-  if (typeof change.is_single_valued === 'boolean') {
-    return !change.is_single_valued;
-  }
-  return isMultiValuedChange(change.old_value, change.new_value);
-}
-
-export function computeArrayDiff(oldValue: unknown, newValue: unknown): ArrayDiffResult {
-  const oldArray = normalizeToStringArray(oldValue);
-  const newArray = normalizeToStringArray(newValue);
-
-  const oldSet = new Set(oldArray);
-  const newSet = new Set(newArray);
-
-  const added: string[] = [];
-  const removed: string[] = [];
-  const unchangedSet = new Set<string>();
-
-  for (const item of oldArray) {
-    if (newSet.has(item)) {
-      unchangedSet.add(item);
-    } else {
-      removed.push(item);
-    }
-  }
-
-  for (const item of newArray) {
-    if (!oldSet.has(item)) {
-      added.push(item);
-    }
-  }
-
-  return { added, removed, unchanged: [...unchangedSet] };
-}
-
-function normalizeToStringArray(value: unknown): string[] {
-  if (value === null || value === undefined) {
-    return [];
-  }
-  if (Array.isArray(value)) {
-    return value.map(String);
-  }
-  return [String(value)];
-}
-
 export function isDN(value: string): boolean {
   return value.includes('=') && value.includes(',');
 }
