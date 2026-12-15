@@ -87,9 +87,13 @@ func (s *Server) registerRoutes() {
 	// API routes
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/objects", s.handleListObjects)
+	s.mux.HandleFunc("GET /api/objects/by-dn", s.handleGetObjectByDN)
 	s.mux.HandleFunc("GET /api/objects/{id}", s.handleGetObject)
 	s.mux.HandleFunc("GET /api/objects/{id}/timeline", s.handleGetObjectTimeline)
+	s.mux.HandleFunc("GET /api/versions/{id}", s.handleGetVersion)
 	s.mux.HandleFunc("GET /api/versions/{id}/changes", s.handleGetVersionChanges)
+	s.mux.HandleFunc("GET /api/changes", s.handleListChanges)
+	s.mux.HandleFunc("GET /api/changed-attributes", s.handleListChangedAttributes)
 	s.mux.HandleFunc("POST /api/sddiff", s.handleSDDiff)
 	s.mux.HandleFunc("GET /api/object-types", s.handleGetObjectTypes)
 

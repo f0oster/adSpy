@@ -17,6 +17,7 @@ type Querier interface {
 	CountObjectVersions(ctx context.Context, objectID pgtype.UUID) (int64, error)
 	CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error)
 	GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) (GetDomainSyncStateRow, error)
+	GetObjectByDN(ctx context.Context, dn string) (GetObjectByDNRow, error)
 	GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetObjectByIDRow, error)
 	GetObjectState(ctx context.Context, objectID pgtype.UUID) (GetObjectStateRow, error)
 	// One page of an object's versions, newest first, without the snapshots.
@@ -27,6 +28,7 @@ type Querier interface {
 	// The most recently polled domain, with the number of objects that failed
 	// to process in the last 24 hours.
 	GetPollerHealth(ctx context.Context) (GetPollerHealthRow, error)
+	GetVersion(ctx context.Context, versionID int64) (GetVersionRow, error)
 	GetVersionChanges(ctx context.Context, versionID int64) ([]GetVersionChangesRow, error)
 	GetVersionSnapshot(ctx context.Context, versionID int64) ([]byte, error)
 	InsertAttributeChange(ctx context.Context, arg InsertAttributeChangeParams) error
@@ -37,7 +39,14 @@ type Querier interface {
 	// caught up for longer than the threshold.
 	InsertPollGap(ctx context.Context, arg InsertPollGapParams) (int64, error)
 	InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error)
+	// Names of the attributes that have at least one recorded change.
+	ListChangedAttributes(ctx context.Context) ([]string, error)
 	ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error)
+	// The change feed: versions across all objects, newest first. Baseline
+	// versions are left out unless they are asked for, because the first sync
+	// records one for every object in the directory.
+	ListRecentChanges(ctx context.Context, arg ListRecentChangesParams) ([]ListRecentChangesRow, error)
+	ListSingleValuedAttributes(ctx context.Context) ([]string, error)
 	PrunePollFailures(ctx context.Context, arg PrunePollFailuresParams) (int64, error)
 	PrunePollGaps(ctx context.Context, arg PrunePollGapsParams) (int64, error)
 	// Deletes versions older than the cutoff. The current version of an object

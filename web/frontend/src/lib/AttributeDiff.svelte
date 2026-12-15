@@ -2,8 +2,9 @@
     import { fetchVersionChanges } from './api';
     import SecurityDescriptorDiff from './SecurityDescriptorDiff.svelte';
     import MultiValueDiff from './MultiValueDiff.svelte';
+    import ValueText from './ValueText.svelte';
     import type { AttributeChange } from './types';
-    import { formatValue, isSecurityDescriptor, getBase64Value, getErrorMessage } from './utils';
+    import { isSecurityDescriptor, getBase64Value, getErrorMessage } from './utils';
 
     interface Props {
         versionId: number;
@@ -32,6 +33,19 @@
         }
     }
 </script>
+
+{#snippet values(list: string[] | undefined, decoded: string[] | undefined)}
+    {#if !list || list.length === 0}
+        <pre class="no-value">(none)</pre>
+    {:else}
+        {#each list as value, i}
+            <pre><ValueText {value} /></pre>
+            {#if decoded?.[i]}
+                <div class="decoded">{decoded[i]}</div>
+            {/if}
+        {/each}
+    {/if}
+{/snippet}
 
 <div class="attribute-diff">
     {#if loading}
@@ -70,11 +84,11 @@
                             </td>
                         {:else}
                             <td class="old-value">
-                                <pre>{formatValue(change.old_value)}</pre>
+                                {@render values(change.old_value, change.old_decoded)}
                             </td>
                             <td class="arrow">→</td>
                             <td class="new-value">
-                                <pre>{formatValue(change.new_value)}</pre>
+                                {@render values(change.new_value, change.new_decoded)}
                             </td>
                         {/if}
                     </tr>
@@ -85,6 +99,16 @@
 </div>
 
 <style>
+    .no-value {
+        color: var(--text-muted);
+    }
+
+    .decoded {
+        margin-top: 0.25rem;
+        color: var(--text-secondary);
+        font-size: 0.8rem;
+    }
+
     .attribute-diff {
         width: 100%;
         padding: 1.5rem;

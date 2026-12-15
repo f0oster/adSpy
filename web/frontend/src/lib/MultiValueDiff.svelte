@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { formatDNValue, isDN } from './utils';
+    import { isDN } from './utils';
+    import ValueText from './ValueText.svelte';
 
     interface Props {
         added: string[];
@@ -18,13 +19,6 @@
         const allValues = [...diff.added, ...diff.removed, ...diff.unchanged];
         return allValues.some(isDN);
     });
-
-    function formatItem(value: string): string {
-        if (showFullValues || !isDN(value)) {
-            return value;
-        }
-        return formatDNValue(value);
-    }
 
     let totalCount = $derived(diff.added.length + diff.removed.length + diff.unchanged.length);
 </script>
@@ -60,7 +54,7 @@
                         {#each diff.added as item}
                             <li class="value-item added" title={item}>
                                 <span class="status-icon">+</span>
-                                <span class="value-text">{formatItem(item)}</span>
+                                <span class="value-text"><ValueText value={item} shortDN={!showFullValues} /></span>
                             </li>
                         {/each}
                     </ul>
@@ -74,7 +68,7 @@
                         {#each diff.removed as item}
                             <li class="value-item removed" title={item}>
                                 <span class="status-icon">−</span>
-                                <span class="value-text">{formatItem(item)}</span>
+                                <span class="value-text"><ValueText value={item} shortDN={!showFullValues} /></span>
                             </li>
                         {/each}
                     </ul>
@@ -90,7 +84,7 @@
                         {#each diff.unchanged as item}
                             <li class="value-item unchanged" title={item}>
                                 <span class="status-icon">&nbsp;</span>
-                                <span class="value-text">{formatItem(item)}</span>
+                                <span class="value-text"><ValueText value={item} shortDN={!showFullValues} /></span>
                             </li>
                         {/each}
                     </ul>

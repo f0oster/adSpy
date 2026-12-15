@@ -2,17 +2,78 @@
     import ObjectList from './lib/ObjectList.svelte';
     import ObjectTimeline from './lib/ObjectTimeline.svelte';
     import AttributeDiff from './lib/AttributeDiff.svelte';
+    import ChangeFeed from './lib/ChangeFeed.svelte';
+    import VersionView from './lib/VersionView.svelte';
     import HealthBanner from './lib/HealthBanner.svelte';
+    import { fetchObject, fetchObjectByDN, ApiError } from './lib/api';
+    import { router, links } from './lib/router.svelte';
     import type { ADObject, TimelineEntry } from './lib/types';
-    import { extractType } from './lib/utils';
+    import { extractType, getErrorMessage } from './lib/utils';
+
+    let route = $derived(router.current);
+
+    // The object the current URL points at, if any.
+    let routeObjectId = $derived(
+        route.name === 'object' || route.name === 'version' ? route.objectId : null
+    );
 
     let selectedObject: ADObject | null = $state(null);
+    let objectError: string | null = $state(null);
     let expandedVersion: number | null = $state(null);
     let sidebarCollapsed = $state(false);
+
+    // Load the object named in the URL, unless it is the one already shown.
+    $effect(() => {
+        const id = routeObjectId;
+        if (!id) {
+            selectedObject = null;
+            objectError = null;
+            return;
+        }
+        if (selectedObject?.id === id) return;
+
+        selectedObject = null;
+        objectError = null;
+        expandedVersion = null;
+        fetchObject(id)
+            .then((object) => {
+                if (routeObjectId === id) selectedObject = object;
+            })
+            .catch((e) => {
+                if (routeObjectId !== id) return;
+                objectError = e instanceof ApiError && (e.status === 404 || e.status === 400)
+                    ? 'This object has not been recorded. The link may be wrong, or the data may have been reset.'
+                    : getErrorMessage(e);
+            });
+    });
+
+    // A #/dn/... link names an object by distinguished name. Look it up and
+    // go to its timeline.
+    let dnError: string | null = $state(null);
+    $effect(() => {
+        if (route.name !== 'dn') {
+            dnError = null;
+            return;
+        }
+        const dn = route.dn;
+        dnError = null;
+        fetchObjectByDN(dn)
+            .then((object) => {
+                if (router.current.name === 'dn' && router.current.dn === dn) {
+                    router.replace(links.object(object.id));
+                }
+            })
+            .catch((e) => {
+                dnError = e instanceof ApiError && e.status === 404
+                    ? `adSpy has not recorded an object named ${dn}. It may be outside the part of the directory being monitored.`
+                    : getErrorMessage(e);
+            });
+    });
 
     function handleObjectSelect(event: CustomEvent<ADObject>) {
         selectedObject = event.detail;
         expandedVersion = null;
+        router.go(links.object(event.detail.id));
     }
 
     function handleVersionExpand(event: CustomEvent<number>) {
@@ -27,44 +88,80 @@
 <div class="app">
     <aside class="sidebar" class:collapsed={sidebarCollapsed}>
         <div class="sidebar-header">
-            <h1 class="logo">adSpy</h1>
+            <h1 class="logo"><a href={links.changes()}>adSpy</a></h1>
             <button class="collapse-btn" onclick={toggleSidebar} title={sidebarCollapsed ? 'Expand' : 'Collapse'}>
                 {sidebarCollapsed ? '→' : '←'}
             </button>
         </div>
         {#if !sidebarCollapsed}
-            <ObjectList onselect={handleObjectSelect} selectedId={selectedObject?.id} />
+            <nav class="sidebar-nav">
+                <a href={links.changes()} class:active={route.name === 'changes'}>Recent changes</a>
+            </nav>
+            <ObjectList onselect={handleObjectSelect} selectedId={routeObjectId ?? undefined} />
         {/if}
     </aside>
 
     <main class="main-content">
         <HealthBanner />
-        {#if !selectedObject}
+
+        {#if route.name === 'changes'}
+            <ChangeFeed />
+        {:else if route.name === 'dn'}
             <div class="welcome">
                 <div class="welcome-content">
-                    <h2>Active Directory Change Timeline</h2>
-                    <p>Select an object from the sidebar to view its change history.</p>
+                    {#if dnError}
+                        <h2>Object not found</h2>
+                        <p>{dnError}</p>
+                    {:else}
+                        <p>Looking up {route.dn}...</p>
+                    {/if}
+                </div>
+            </div>
+        {:else if route.name === 'not-found'}
+            <div class="welcome">
+                <div class="welcome-content">
+                    <h2>Page not found</h2>
+                    <p><a href={links.changes()}>Go to recent changes</a></p>
+                </div>
+            </div>
+        {:else if objectError}
+            <div class="welcome">
+                <div class="welcome-content">
+                    <h2>Object not found</h2>
+                    <p>{objectError}</p>
+                </div>
+            </div>
+        {:else if !selectedObject}
+            <div class="welcome">
+                <div class="welcome-content">
+                    <p>Loading object...</p>
                 </div>
             </div>
         {:else}
             <header class="object-header">
                 <div class="object-info">
                     <span class="object-type-badge" title={selectedObject.type}>{extractType(selectedObject.type)}</span>
-                    <h2 class="object-dn">{selectedObject.dn}</h2>
+                    <h2 class="object-dn" title={selectedObject.dn}>
+                        <a href={links.object(selectedObject.id)}>{selectedObject.dn}</a>
+                    </h2>
                 </div>
             </header>
 
             <div class="timeline-area">
-                <ObjectTimeline
-                    object={selectedObject}
-                    onexpand={handleVersionExpand}
-                >
-                    {#snippet changes(entry: TimelineEntry)}
-                        {#if expandedVersion === entry.version_id}
-                            <AttributeDiff versionId={entry.version_id} />
-                        {/if}
-                    {/snippet}
-                </ObjectTimeline>
+                {#if route.name === 'version'}
+                    <VersionView objectId={route.objectId} versionId={route.versionId} />
+                {:else}
+                    <ObjectTimeline
+                        object={selectedObject}
+                        onexpand={handleVersionExpand}
+                    >
+                        {#snippet changes(entry: TimelineEntry)}
+                            {#if expandedVersion === entry.version_id}
+                                <AttributeDiff versionId={entry.version_id} />
+                            {/if}
+                        {/snippet}
+                    </ObjectTimeline>
+                {/if}
             </div>
         {/if}
     </main>
@@ -136,6 +233,39 @@
     .collapse-btn:hover {
         background: var(--border-medium);
         color: var(--text-secondary);
+    }
+
+    .logo a,
+    .object-dn a {
+        color: inherit;
+        text-decoration: none;
+    }
+
+    .welcome-content a {
+        color: var(--accent-primary);
+    }
+
+    .sidebar-nav {
+        padding: 0.75rem 1rem 0;
+    }
+
+    .sidebar-nav a {
+        display: block;
+        padding: 0.5rem 0.75rem;
+        border-radius: 6px;
+        color: var(--text-secondary);
+        font-size: 0.9rem;
+        text-decoration: none;
+    }
+
+    .sidebar-nav a:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .sidebar-nav a.active {
+        background: var(--accent-primary-dim);
+        color: var(--accent-primary);
     }
 
     /* Main Content */

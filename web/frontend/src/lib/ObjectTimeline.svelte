@@ -3,6 +3,7 @@
     import type { ADObject, TimelineEntry } from './types';
     import type { Snippet } from 'svelte';
     import { formatDate, formatFullDate, getErrorMessage } from './utils';
+    import { links } from './router.svelte';
 
     interface Props {
         object: ADObject | null;
@@ -112,6 +113,11 @@
                             {#if changes}
                                 {@render changes(entry)}
                             {/if}
+                            {#if object}
+                                <a class="open-version" href={links.version(object.id, entry.version_id)}>
+                                    See every attribute at this version
+                                </a>
+                            {/if}
                         </div>
                     {/if}
                 </div>
@@ -126,6 +132,18 @@
 </div>
 
 <style>
+    .open-version {
+        display: inline-block;
+        margin-top: 1rem;
+        color: var(--accent-primary);
+        font-size: 0.85rem;
+        text-decoration: none;
+    }
+
+    .open-version:hover {
+        text-decoration: underline;
+    }
+
     .gap-note {
         margin: 0 0 1rem;
         padding: 0.6rem 0.9rem;

@@ -40,7 +40,7 @@ type ACLDiffDTO struct {
 type ACEStateDTO struct {
 	Position  int         `json:"position"`
 	ACE       *ACEInfoDTO `json:"ace"`
-	Status    string      `json:"status"` // "unchanged", "added", "removed", "modified", "moved"
+	Status    string      `json:"status" ts:"ACEStatusType"` // "unchanged", "added", "removed", "moved"
 	MovedTo   int         `json:"moved_to,omitempty"`
 	MovedFrom int         `json:"moved_from,omitempty"`
 }

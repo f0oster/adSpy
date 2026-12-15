@@ -25,6 +25,13 @@ import (
 // pool connected to it. The database is dropped when the test ends.
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	pool, _ := NewWithDSN(t)
+	return pool
+}
+
+// NewWithDSN is New, and also returns the DSN of the database it created.
+func NewWithDSN(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
 
 	adminDSN := os.Getenv("TEST_DATABASE_DSN")
 	if adminDSN == "" {
@@ -61,5 +68,5 @@ func New(t *testing.T) *pgxpool.Pool {
 	if _, err := pool.Exec(ctx, database.SchemaSQL()); err != nil {
 		t.Fatalf("applying schema: %v", err)
 	}
-	return pool
+	return pool, u.String()
 }

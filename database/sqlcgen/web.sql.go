@@ -42,6 +42,37 @@ func (q *Queries) CountObjectsForWeb(ctx context.Context, arg CountObjectsForWeb
 	return total, err
 }
 
+const getObjectByDN = `-- name: GetObjectByDN :one
+SELECT object_id, object_type, distinguishedName, naming_context, updated_at, deleted_at
+FROM Objects
+WHERE lower(distinguishedName) = lower($1::text)
+ORDER BY (deleted_at IS NULL) DESC, updated_at DESC
+LIMIT 1
+`
+
+type GetObjectByDNRow struct {
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	ObjectType        string             `json:"object_type"`
+	Distinguishedname string             `json:"distinguishedname"`
+	NamingContext     string             `json:"naming_context"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+}
+
+func (q *Queries) GetObjectByDN(ctx context.Context, dn string) (GetObjectByDNRow, error) {
+	row := q.db.QueryRow(ctx, getObjectByDN, dn)
+	var i GetObjectByDNRow
+	err := row.Scan(
+		&i.ObjectID,
+		&i.ObjectType,
+		&i.Distinguishedname,
+		&i.NamingContext,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getObjectByID = `-- name: GetObjectByID :one
 SELECT object_id, object_type, distinguishedName, naming_context, updated_at, deleted_at
 FROM Objects
@@ -164,6 +195,60 @@ func (q *Queries) GetObjectTypes(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const getVersion = `-- name: GetVersion :one
+SELECT v.version_id, v.object_id, v.usn_changed, v.change_type, v.observed_at, v.when_changed,
+       v.modified_by, v.attributes_snapshot,
+       o.object_type, o.distinguishedName, o.naming_context, o.updated_at, o.deleted_at,
+       COALESCE((SELECT max(p.version_id) FROM ObjectVersions p
+        WHERE p.object_id = v.object_id AND p.version_id < v.version_id), 0)::bigint AS previous_version_id,
+       COALESCE((SELECT min(n.version_id) FROM ObjectVersions n
+        WHERE n.object_id = v.object_id AND n.version_id > v.version_id), 0)::bigint AS next_version_id
+FROM ObjectVersions v
+JOIN Objects o ON o.object_id = v.object_id
+WHERE v.version_id = $1
+`
+
+type GetVersionRow struct {
+	VersionID          int64              `json:"version_id"`
+	ObjectID           pgtype.UUID        `json:"object_id"`
+	UsnChanged         int64              `json:"usn_changed"`
+	ChangeType         string             `json:"change_type"`
+	ObservedAt         pgtype.Timestamptz `json:"observed_at"`
+	WhenChanged        pgtype.Timestamptz `json:"when_changed"`
+	ModifiedBy         pgtype.Text        `json:"modified_by"`
+	AttributesSnapshot []byte             `json:"attributes_snapshot"`
+	ObjectType         string             `json:"object_type"`
+	Distinguishedname  string             `json:"distinguishedname"`
+	NamingContext      string             `json:"naming_context"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
+	PreviousVersionID  int64              `json:"previous_version_id"`
+	NextVersionID      int64              `json:"next_version_id"`
+}
+
+func (q *Queries) GetVersion(ctx context.Context, versionID int64) (GetVersionRow, error) {
+	row := q.db.QueryRow(ctx, getVersion, versionID)
+	var i GetVersionRow
+	err := row.Scan(
+		&i.VersionID,
+		&i.ObjectID,
+		&i.UsnChanged,
+		&i.ChangeType,
+		&i.ObservedAt,
+		&i.WhenChanged,
+		&i.ModifiedBy,
+		&i.AttributesSnapshot,
+		&i.ObjectType,
+		&i.Distinguishedname,
+		&i.NamingContext,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.PreviousVersionID,
+		&i.NextVersionID,
+	)
+	return i, err
+}
+
 const getVersionChanges = `-- name: GetVersionChanges :many
 SELECT ac.attribute_schema_id, s.ldap_display_name, s.is_single_valued,
        ac.old_value, ac.new_value, ac.added_values, ac.removed_values
@@ -204,6 +289,34 @@ func (q *Queries) GetVersionChanges(ctx context.Context, versionID int64) ([]Get
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChangedAttributes = `-- name: ListChangedAttributes :many
+SELECT s.ldap_display_name
+FROM AttributeSchemas s
+WHERE EXISTS (SELECT 1 FROM AttributeChanges ac WHERE ac.attribute_schema_id = s.object_guid)
+ORDER BY s.ldap_display_name
+`
+
+// Names of the attributes that have at least one recorded change.
+func (q *Queries) ListChangedAttributes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listChangedAttributes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var ldap_display_name string
+		if err := rows.Scan(&ldap_display_name); err != nil {
+			return nil, err
+		}
+		items = append(items, ldap_display_name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -262,6 +375,120 @@ func (q *Queries) ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebPa
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentChanges = `-- name: ListRecentChanges :many
+SELECT v.version_id, v.object_id, o.distinguishedName, o.object_type, v.change_type,
+       v.usn_changed, v.observed_at, v.when_changed,
+       COALESCE((
+           SELECT array_agg(s.ldap_display_name ORDER BY s.ldap_display_name)
+           FROM AttributeChanges ac
+           JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
+           WHERE ac.version_id = v.version_id
+       ), '{}')::text[] AS attributes
+FROM ObjectVersions v
+JOIN Objects o ON o.object_id = v.object_id
+WHERE ($1::text = '' OR o.object_type = $1)
+  AND (v.change_type = $2::text
+       OR ($2::text = '' AND v.change_type <> 'baseline'))
+  AND ($3::timestamptz IS NULL OR v.observed_at >= $3)
+  AND ($4::timestamptz IS NULL OR v.observed_at < $4)
+  AND ($5::text = '' OR EXISTS (
+           SELECT 1
+           FROM AttributeChanges ac
+           JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
+           WHERE ac.version_id = v.version_id
+             AND lower(s.ldap_display_name) = lower($5)
+       ))
+ORDER BY v.version_id DESC
+LIMIT $7 OFFSET $6
+`
+
+type ListRecentChangesParams struct {
+	ObjectType string             `json:"object_type"`
+	ChangeType string             `json:"change_type"`
+	Since      pgtype.Timestamptz `json:"since"`
+	Until      pgtype.Timestamptz `json:"until"`
+	Attribute  string             `json:"attribute"`
+	RowOffset  int32              `json:"row_offset"`
+	RowLimit   int32              `json:"row_limit"`
+}
+
+type ListRecentChangesRow struct {
+	VersionID         int64              `json:"version_id"`
+	ObjectID          pgtype.UUID        `json:"object_id"`
+	Distinguishedname string             `json:"distinguishedname"`
+	ObjectType        string             `json:"object_type"`
+	ChangeType        string             `json:"change_type"`
+	UsnChanged        int64              `json:"usn_changed"`
+	ObservedAt        pgtype.Timestamptz `json:"observed_at"`
+	WhenChanged       pgtype.Timestamptz `json:"when_changed"`
+	Attributes        []string           `json:"attributes"`
+}
+
+// The change feed: versions across all objects, newest first. Baseline
+// versions are left out unless they are asked for, because the first sync
+// records one for every object in the directory.
+func (q *Queries) ListRecentChanges(ctx context.Context, arg ListRecentChangesParams) ([]ListRecentChangesRow, error) {
+	rows, err := q.db.Query(ctx, listRecentChanges,
+		arg.ObjectType,
+		arg.ChangeType,
+		arg.Since,
+		arg.Until,
+		arg.Attribute,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentChangesRow
+	for rows.Next() {
+		var i ListRecentChangesRow
+		if err := rows.Scan(
+			&i.VersionID,
+			&i.ObjectID,
+			&i.Distinguishedname,
+			&i.ObjectType,
+			&i.ChangeType,
+			&i.UsnChanged,
+			&i.ObservedAt,
+			&i.WhenChanged,
+			&i.Attributes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSingleValuedAttributes = `-- name: ListSingleValuedAttributes :many
+SELECT ldap_display_name FROM AttributeSchemas WHERE is_single_valued
+`
+
+func (q *Queries) ListSingleValuedAttributes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSingleValuedAttributes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var ldap_display_name string
+		if err := rows.Scan(&ldap_display_name); err != nil {
+			return nil, err
+		}
+		items = append(items, ldap_display_name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

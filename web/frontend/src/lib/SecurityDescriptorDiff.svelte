@@ -38,7 +38,7 @@
         }
     }
 
-    function formatSID(sidInfo: SIDInfo | undefined): string {
+    function formatSID(sidInfo: SIDInfo | null | undefined): string {
         if (!sidInfo) return '(none)';
         return sidInfo.resolved_name || sidInfo.raw || '(unknown)';
     }

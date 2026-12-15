@@ -71,9 +71,55 @@ LDAP_TLS_CA_FILE="/path/to/ca.pem"            # CA that issued the DC's LDAPS ce
 LDAP_TLS_SKIP_VERIFY=false                    # skip certificate checks (lab use only)
 ```
 
+These settings are optional and shown with their defaults:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `POLL_INTERVAL` | `5s` | Delay between poll cycles. |
+| `LDAP_PAGESIZE` | `1000` | Objects fetched and stored per page. |
+| `POLL_CONFIGURATION` | `true` | Also poll the Configuration partition (sites, services, and so on). |
+| `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when it changes. |
+| `POLL_DNS_ZONES` | `false` | Also poll the DNS application partitions. DNS records change often, so this is off by default. |
+| `ATTRIBUTE_EXCLUDE` | empty | Comma-separated attributes to leave out of snapshots and diffs, for example `lastLogonTimestamp,logonCount`. |
+| `RETENTION_DAYS` | `0` | Delete versions older than this many days. `0` keeps everything. The latest version of each object is always kept. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `STALE_AFTER` | `2m` | Web UI only. How long without a poll before the UI warns that the data may be out of date. |
+
+### What gets recorded
+
+- The poller follows one domain controller. It stores the last USN it processed together with the data, so it can be stopped and restarted without missing changes. If you point it at a different domain controller, or the domain controller is restored from a backup, it runs a full sync again.
+- Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the timeline.
+- The first sync records every object as a `baseline` version. Objects first seen afterwards are `created`. Later versions are `modified`, or `moved` when the distinguished name changed.
+- Deleted objects are not yet marked as deleted. A deletion shows up as a `modified` version of the tombstone.
+- An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest.
+
+### Health
+
+The web server answers `GET /healthz` with 200 when it can reach the database, for container and load balancer checks. `GET /api/health` reports when the poller last ran and how far behind it is.
+
+### Upgrading
+
+There are no database migrations yet. After pulling a change to `database/schema.sql`, run the poller once with `-reset-db`. This deletes the recorded history.
+
 ### LDAP authentication
 
 The poller and the web server both connect to the domain controller over LDAPS and authenticate with Kerberos, using channel binding. You can supply either a password or a keytab for the service account.
+
+## Development
+
+```bash
+# Tests. The ones that need PostgreSQL are skipped unless this is set.
+TEST_DATABASE_DSN=postgres://postgres:example@localhost:5432/postgres go test ./...
+
+# After changing database/schema.sql or database/queries/*.sql
+sqlc generate
+
+# After changing an API response type in web/api
+go run ./cmd/gen-types
+
+# Frontend
+cd web/frontend && bun install && bun run check && bun run build
+```
 
 ## Running with Docker
 

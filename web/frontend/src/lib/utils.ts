@@ -25,21 +25,6 @@ export function formatFullDate(dateStr: string | undefined): string {
   return new Date(dateStr).toLocaleString();
 }
 
-export function formatValue(value: unknown): string {
-  if (value === null || value === undefined) {
-    return '(none)';
-  }
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '(empty)';
-    if (value.length === 1) return String(value[0]);
-    return value.map(String).join(', ');
-  }
-  if (typeof value === 'object') {
-    return JSON.stringify(value, null, 2);
-  }
-  return String(value);
-}
-
 const SECURITY_DESCRIPTOR_ATTR = 'ntsecuritydescriptor';
 
 export function isSecurityDescriptor(attr: string): boolean {
@@ -56,8 +41,27 @@ export function getBase64Value(value: unknown): string {
   return '';
 }
 
+// A distinguished name: one or more "type=value" parts separated by commas,
+// ending in a domain component. The check is strict so that ordinary text
+// with an equals sign and a comma is not turned into a link.
+const DN_PATTERN = /^(?:[A-Za-z][A-Za-z0-9-]*=(?:[^,\\]|\\.)+,)+DC=[^,]+$/i;
+
 export function isDN(value: string): boolean {
-  return value.includes('=') && value.includes(',');
+  return DN_PATTERN.test(value);
+}
+
+const BASE64_TAG = 'base64:';
+
+/** Whether the server stored this value as base64 because it is not text. */
+export function isTaggedBase64(value: string): boolean {
+  return value.startsWith(BASE64_TAG);
+}
+
+/** Turns the value of a datetime-local input into an RFC 3339 time. */
+export function localInputToRFC3339(value: string): string {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
 }
 
 export function formatDNValue(value: string): string {
