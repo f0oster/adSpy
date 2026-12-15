@@ -119,6 +119,12 @@ func (ad *ActiveDirectoryInstance) loadRootDSE() error {
 
 // loadSchema loads attributeSchema objects from the schema partition into
 // the registry. It can be called again to pick up schema changes.
+// ReloadSchema reads the attribute schema again, picking up attributes that
+// were added or changed since startup.
+func (ad *ActiveDirectoryInstance) ReloadSchema() error {
+	return ad.loadSchema()
+}
+
 func (ad *ActiveDirectoryInstance) loadSchema() error {
 	req := ldap.NewSearchRequest(
 		ad.RootDSE.SchemaNamingContext,

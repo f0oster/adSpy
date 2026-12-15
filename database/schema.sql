@@ -1,3 +1,6 @@
+-- Trigram matching makes substring searches on distinguished names fast.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
 CREATE TABLE Domains (
     domain_id UUID PRIMARY KEY,
     domain_name VARCHAR(255) NOT NULL,
@@ -6,13 +9,19 @@ CREATE TABLE Domains (
     -- changes when the domain controller is restored from a backup.
     dc_invocation_id UUID,
     last_processed_usn BIGINT NOT NULL DEFAULT 0,
-    highest_usn BIGINT NOT NULL DEFAULT 0
+    highest_usn BIGINT NOT NULL DEFAULT 0,
+    -- When the poller last reached the domain controller.
+    last_poll_at TIMESTAMPTZ,
+    -- When the poller was last fully caught up.
+    last_success_at TIMESTAMPTZ
 );
 
 CREATE TABLE Objects (
     object_id UUID PRIMARY KEY,
     object_type VARCHAR(255) NOT NULL,
     distinguishedName TEXT NOT NULL,
+    -- The naming context (directory partition) the object was read from.
+    naming_context TEXT NOT NULL DEFAULT '',
     -- uSNChanged of the object when it was last processed. Only comparable
     -- with USNs from the same domain controller; cleared on a resync.
     last_processed_usn BIGINT,
@@ -78,10 +87,29 @@ CREATE TABLE PollFailures (
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Periods in which the poller was not keeping up: it was stopped, or could
+-- not reach the domain controller or the database. Polling only sees the
+-- latest state of an object, so several changes made to one object during
+-- such a period are recorded as a single version. A version whose USN falls
+-- in [usn_from, usn_to] of a gap on the same domain controller may therefore
+-- combine more than one change.
+CREATE TABLE PollGaps (
+    gap_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    domain_id UUID NOT NULL REFERENCES Domains(domain_id),
+    dc_invocation_id UUID,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NOT NULL,
+    usn_from BIGINT NOT NULL,
+    usn_to BIGINT NOT NULL
+);
+
 -- Indexes
 CREATE INDEX idx_objects_domain_id ON Objects(domain_id);
 CREATE INDEX idx_objects_object_type ON Objects(object_type);
-CREATE INDEX idx_objects_dn ON Objects(distinguishedName);
+CREATE INDEX idx_objects_dn_trgm ON Objects USING gin (distinguishedName gin_trgm_ops);
+CREATE INDEX idx_objects_dn_lower ON Objects (lower(distinguishedName));
+CREATE INDEX idx_poll_gaps_usn ON PollGaps(dc_invocation_id, usn_from, usn_to);
+CREATE INDEX idx_poll_failures_occurred_at ON PollFailures(occurred_at);
 CREATE INDEX idx_object_versions_object ON ObjectVersions(object_id, version_id DESC);
 CREATE INDEX idx_object_versions_observed_at ON ObjectVersions(observed_at);
 CREATE INDEX idx_attribute_changes_schema_id ON AttributeChanges(attribute_schema_id);

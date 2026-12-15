@@ -2,7 +2,10 @@ package poller
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 
 	"f0oster/adspy/activedirectory"
@@ -17,6 +20,14 @@ import (
 type ADSource struct {
 	AD        *activedirectory.ActiveDirectoryInstance
 	Snapshots *snapshot.Service
+
+	// NamingContexts are the search bases to poll. USNs are counted per
+	// domain controller, not per naming context, so one cursor covers all
+	// of them. When empty, only the instance's base DN is polled.
+	NamingContexts []string
+	// SchemaChanged, when set, is called after the attribute schema has been
+	// reloaded because objects in the schema naming context changed.
+	SchemaChanged func(ctx context.Context) error
 
 	mu                 sync.Mutex
 	identity           Identity
@@ -54,18 +65,98 @@ func (s *ADSource) HighestCommittedUSN(ctx context.Context) (int64, error) {
 	return s.AD.FetchHighestUSN()
 }
 
-func (s *ADSource) Changes(ctx context.Context, fromUSN, toUSN int64, handle func(Page) error) error {
-	return s.AD.SearchChanges(s.AD.BaseDn, fromUSN, toUSN, func(entries []*ldap.Entry) error {
-		if err := ctx.Err(); err != nil {
-			return err
+// SelectNamingContexts returns the search bases to poll: the base DN, then
+// the optional partitions that the domain controller actually hosts.
+func SelectNamingContexts(baseDN string, rootDSE activedirectory.RootDSE, configuration, schema, dnsZones bool) []string {
+	contexts := []string{baseDN}
+	add := func(dn string) {
+		if dn == "" {
+			return
 		}
-		return handle(s.toPage(entries))
-	})
+		for _, existing := range contexts {
+			if strings.EqualFold(existing, dn) {
+				return
+			}
+		}
+		contexts = append(contexts, dn)
+	}
+
+	if configuration {
+		add(rootDSE.ConfigurationNamingContext)
+	}
+	if schema {
+		add(rootDSE.SchemaNamingContext)
+	}
+	if dnsZones {
+		for _, nc := range rootDSE.NamingContexts {
+			lower := strings.ToLower(nc)
+			if strings.HasPrefix(lower, "dc=domaindnszones,") || strings.HasPrefix(lower, "dc=forestdnszones,") {
+				add(nc)
+			}
+		}
+	}
+	return contexts
+}
+
+// searchOrder puts the schema naming context first, so that a new attribute
+// is known before the objects that use it are parsed.
+func (s *ADSource) searchOrder() []string {
+	contexts := s.NamingContexts
+	if len(contexts) == 0 {
+		contexts = []string{s.AD.BaseDn}
+	}
+	ordered := make([]string, 0, len(contexts))
+	for _, nc := range contexts {
+		if s.isSchemaContext(nc) {
+			ordered = append(ordered, nc)
+		}
+	}
+	for _, nc := range contexts {
+		if !s.isSchemaContext(nc) {
+			ordered = append(ordered, nc)
+		}
+	}
+	return ordered
+}
+
+func (s *ADSource) isSchemaContext(nc string) bool {
+	return strings.EqualFold(nc, s.AD.RootDSE.SchemaNamingContext)
+}
+
+func (s *ADSource) Changes(ctx context.Context, fromUSN, toUSN int64, handle func(Page) error) error {
+	for _, nc := range s.searchOrder() {
+		found := 0
+		err := s.AD.SearchChanges(nc, fromUSN, toUSN, func(entries []*ldap.Entry) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			found += len(entries)
+			return handle(s.toPage(nc, entries))
+		})
+		if err != nil {
+			return fmt.Errorf("searching %s: %w", nc, err)
+		}
+
+		// The schema was loaded at startup, so a full sync (fromUSN 1) has
+		// nothing newer to pick up.
+		if s.isSchemaContext(nc) && found > 0 && fromUSN > 1 {
+			slog.Info("schema objects changed, reloading the attribute schema", "objects", found)
+			if err := s.AD.ReloadSchema(); err != nil {
+				return fmt.Errorf("reloading schema: %w", err)
+			}
+			if s.SchemaChanged != nil {
+				if err := s.SchemaChanged(ctx); err != nil {
+					return fmt.Errorf("storing reloaded schema: %w", err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // toPage parses entries and turns them into snapshots. An entry that cannot
 // be parsed becomes a Failure and does not stop the others.
-func (s *ADSource) toPage(entries []*ldap.Entry) Page {
+func (s *ADSource) toPage(namingContext string, entries []*ldap.Entry) Page {
 	var page Page
 
 	results := s.AD.ParseEntries(entries)
@@ -79,6 +170,7 @@ func (s *ADSource) toPage(entries []*ldap.Entry) Page {
 			page.Failures = append(page.Failures, entryFailure(entries[i], err))
 			continue
 		}
+		snap.NamingContext = namingContext
 		page.Snapshots = append(page.Snapshots, snap)
 	}
 	return page

@@ -30,6 +30,43 @@ func (q *Queries) GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) 
 	return i, err
 }
 
+const getPollerHealth = `-- name: GetPollerHealth :one
+SELECT d.domain_name, d.domain_controller, d.last_processed_usn, d.highest_usn,
+       d.last_poll_at, d.last_success_at,
+       (SELECT count(*) FROM PollFailures f
+        WHERE f.domain_id = d.domain_id AND f.occurred_at > now() - interval '24 hours') AS recent_failures
+FROM Domains d
+ORDER BY d.last_poll_at DESC NULLS LAST
+LIMIT 1
+`
+
+type GetPollerHealthRow struct {
+	DomainName       string             `json:"domain_name"`
+	DomainController string             `json:"domain_controller"`
+	LastProcessedUsn int64              `json:"last_processed_usn"`
+	HighestUsn       int64              `json:"highest_usn"`
+	LastPollAt       pgtype.Timestamptz `json:"last_poll_at"`
+	LastSuccessAt    pgtype.Timestamptz `json:"last_success_at"`
+	RecentFailures   int64              `json:"recent_failures"`
+}
+
+// The most recently polled domain, with the number of objects that failed
+// to process in the last 24 hours.
+func (q *Queries) GetPollerHealth(ctx context.Context) (GetPollerHealthRow, error) {
+	row := q.db.QueryRow(ctx, getPollerHealth)
+	var i GetPollerHealthRow
+	err := row.Scan(
+		&i.DomainName,
+		&i.DomainController,
+		&i.LastProcessedUsn,
+		&i.HighestUsn,
+		&i.LastPollAt,
+		&i.LastSuccessAt,
+		&i.RecentFailures,
+	)
+	return i, err
+}
+
 const insertDomain = `-- name: InsertDomain :exec
 INSERT INTO Domains (domain_id, domain_name, domain_controller, dc_invocation_id)
 VALUES ($1, $2, $3, $4)
@@ -53,6 +90,56 @@ func (q *Queries) InsertDomain(ctx context.Context, arg InsertDomainParams) erro
 	return err
 }
 
+const insertPollGap = `-- name: InsertPollGap :execrows
+INSERT INTO PollGaps (domain_id, dc_invocation_id, started_at, ended_at, usn_from, usn_to)
+SELECT d.domain_id, d.dc_invocation_id, d.last_success_at, now(),
+       d.last_processed_usn + 1, $1::bigint
+FROM Domains d
+WHERE d.domain_id = $2
+  AND d.last_success_at IS NOT NULL
+  AND $1::bigint > d.last_processed_usn
+  AND now() - d.last_success_at > make_interval(secs => $3::float8)
+`
+
+type InsertPollGapParams struct {
+	NewCursor        int64       `json:"new_cursor"`
+	DomainID         pgtype.UUID `json:"domain_id"`
+	ThresholdSeconds float64     `json:"threshold_seconds"`
+}
+
+// Run just before the cursor moves. Records a gap if the poller had not been
+// caught up for longer than the threshold.
+func (q *Queries) InsertPollGap(ctx context.Context, arg InsertPollGapParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPollGap, arg.NewCursor, arg.DomainID, arg.ThresholdSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordHeartbeat = `-- name: RecordHeartbeat :exec
+UPDATE Domains
+SET highest_usn = $1,
+    last_poll_at = now(),
+    last_success_at = CASE
+        WHEN $1 <= last_processed_usn THEN now()
+        ELSE last_success_at
+    END
+WHERE domain_id = $2
+`
+
+type RecordHeartbeatParams struct {
+	HighestUsn int64       `json:"highest_usn"`
+	DomainID   pgtype.UUID `json:"domain_id"`
+}
+
+// Records that the domain controller was reached. If there is nothing new to
+// process, the poller is also caught up.
+func (q *Queries) RecordHeartbeat(ctx context.Context, arg RecordHeartbeatParams) error {
+	_, err := q.db.Exec(ctx, recordHeartbeat, arg.HighestUsn, arg.DomainID)
+	return err
+}
+
 const resetDomainSyncState = `-- name: ResetDomainSyncState :exec
 UPDATE Domains
 SET domain_controller = $1,
@@ -72,22 +159,11 @@ func (q *Queries) ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncS
 	return err
 }
 
-const updateDomainHighestUSN = `-- name: UpdateDomainHighestUSN :exec
-UPDATE Domains SET highest_usn = $1 WHERE domain_id = $2
-`
-
-type UpdateDomainHighestUSNParams struct {
-	HighestUsn int64       `json:"highest_usn"`
-	DomainID   pgtype.UUID `json:"domain_id"`
-}
-
-func (q *Queries) UpdateDomainHighestUSN(ctx context.Context, arg UpdateDomainHighestUSNParams) error {
-	_, err := q.db.Exec(ctx, updateDomainHighestUSN, arg.HighestUsn, arg.DomainID)
-	return err
-}
-
 const updateDomainLastProcessedUSN = `-- name: UpdateDomainLastProcessedUSN :exec
-UPDATE Domains SET last_processed_usn = $1 WHERE domain_id = $2
+UPDATE Domains
+SET last_processed_usn = $1,
+    last_success_at = now()
+WHERE domain_id = $2
 `
 
 type UpdateDomainLastProcessedUSNParams struct {
@@ -95,6 +171,7 @@ type UpdateDomainLastProcessedUSNParams struct {
 	DomainID         pgtype.UUID `json:"domain_id"`
 }
 
+// Moves the cursor. The poller is caught up at this point.
 func (q *Queries) UpdateDomainLastProcessedUSN(ctx context.Context, arg UpdateDomainLastProcessedUSNParams) error {
 	_, err := q.db.Exec(ctx, updateDomainLastProcessedUSN, arg.LastProcessedUsn, arg.DomainID)
 	return err

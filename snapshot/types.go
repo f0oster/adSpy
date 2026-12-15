@@ -18,6 +18,9 @@ type Snapshot struct {
 	// DN is the Distinguished Name of the object
 	DN string
 
+	// NamingContext is the directory partition the object was read from
+	NamingContext string
+
 	// IsDeleted indicates if this object is in the Deleted Objects container
 	IsDeleted bool
 

@@ -4,7 +4,10 @@ export interface ADObject {
   id: string;
   dn: string;
   type: string;
-  guid: string;
+  /** The directory partition the object lives in. */
+  naming_context: string;
+  updated_at: string;
+  deleted_at?: string;
 }
 
 export interface ObjectsResponse {
@@ -23,6 +26,36 @@ export interface TimelineEntry {
   /** The object's whenChanged attribute at that point. */
   when_changed?: string;
   modified_by?: string;
+  /**
+   * Set when this version was recorded while catching up after a period
+   * without polling. It may combine several changes.
+   */
+  gap?: PollGap;
+}
+
+export interface PollGap {
+  started_at: string;
+  ended_at: string;
+}
+
+export interface TimelineResponse {
+  versions: TimelineEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface Health {
+  status: 'ok' | 'stale' | 'unknown';
+  domain_name?: string;
+  domain_controller?: string;
+  last_poll_at?: string;
+  last_success_at?: string;
+  processed_usn: number;
+  highest_usn: number;
+  lag: number;
+  recent_failures: number;
+  stale_after_seconds: number;
 }
 
 /**

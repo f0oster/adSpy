@@ -14,26 +14,44 @@ type Querier interface {
 	// USNs are local to a domain controller, so they are cleared when the poller
 	// starts following a different one.
 	ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) error
+	CountObjectVersions(ctx context.Context, objectID pgtype.UUID) (int64, error)
 	CountObjectsForWeb(ctx context.Context, arg CountObjectsForWebParams) (int64, error)
 	GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) (GetDomainSyncStateRow, error)
 	GetObjectByID(ctx context.Context, objectID pgtype.UUID) (GetObjectByIDRow, error)
 	GetObjectState(ctx context.Context, objectID pgtype.UUID) (GetObjectStateRow, error)
-	GetObjectTimeline(ctx context.Context, objectID pgtype.UUID) ([]GetObjectTimelineRow, error)
+	// One page of an object's versions, newest first, without the snapshots.
+	// gap_started_at and gap_ended_at are set when the version was recorded
+	// while catching up after a period without polling.
+	GetObjectTimeline(ctx context.Context, arg GetObjectTimelineParams) ([]GetObjectTimelineRow, error)
 	GetObjectTypes(ctx context.Context) ([]string, error)
+	// The most recently polled domain, with the number of objects that failed
+	// to process in the last 24 hours.
+	GetPollerHealth(ctx context.Context) (GetPollerHealthRow, error)
 	GetVersionChanges(ctx context.Context, versionID int64) ([]GetVersionChangesRow, error)
 	GetVersionSnapshot(ctx context.Context, versionID int64) ([]byte, error)
 	InsertAttributeChange(ctx context.Context, arg InsertAttributeChangeParams) error
 	InsertDomain(ctx context.Context, arg InsertDomainParams) error
 	InsertObject(ctx context.Context, arg InsertObjectParams) error
 	InsertPollFailure(ctx context.Context, arg InsertPollFailureParams) error
+	// Run just before the cursor moves. Records a gap if the poller had not been
+	// caught up for longer than the threshold.
+	InsertPollGap(ctx context.Context, arg InsertPollGapParams) (int64, error)
 	InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error)
 	ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error)
+	PrunePollFailures(ctx context.Context, arg PrunePollFailuresParams) (int64, error)
+	PrunePollGaps(ctx context.Context, arg PrunePollGapsParams) (int64, error)
+	// Deletes versions older than the cutoff. The current version of an object
+	// is always kept, however old, so every object keeps its latest state.
+	PruneVersions(ctx context.Context, arg PruneVersionsParams) (int64, error)
+	// Records that the domain controller was reached. If there is nothing new to
+	// process, the poller is also caught up.
+	RecordHeartbeat(ctx context.Context, arg RecordHeartbeatParams) error
 	ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncStateParams) error
-	UpdateDomainHighestUSN(ctx context.Context, arg UpdateDomainHighestUSNParams) error
+	// Moves the cursor. The poller is caught up at this point.
 	UpdateDomainLastProcessedUSN(ctx context.Context, arg UpdateDomainLastProcessedUSNParams) error
 	UpdateObjectUSN(ctx context.Context, arg UpdateObjectUSNParams) error
 	UpdateObjectVersion(ctx context.Context, arg UpdateObjectVersionParams) error
-	UpsertAttributeSchema(ctx context.Context, arg UpsertAttributeSchemaParams) error
+	UpsertAttributeSchema(ctx context.Context, arg []UpsertAttributeSchemaParams) *UpsertAttributeSchemaBatchResults
 }
 
 var _ Querier = (*Queries)(nil)

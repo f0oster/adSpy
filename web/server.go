@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"time"
 
 	"f0oster/adspy/config"
 	"f0oster/adspy/database"
@@ -17,10 +18,13 @@ var frontendFS embed.FS
 
 // Server handles HTTP requests for the web interface.
 type Server struct {
-	db          *database.Database
-	mux         *http.ServeMux
-	addr        string
+	db       *database.Database
+	mux      *http.ServeMux
+	addr     string
 	resolver *gontsd.Resolver
+	// staleAfter is how long the poller may be silent before the data is
+	// reported as possibly out of date.
+	staleAfter time.Duration
 }
 
 // NewServer creates a new web server instance.
@@ -65,10 +69,11 @@ func NewServer(db *database.Database, addr string, cfg config.ADSpyConfiguration
 	}
 
 	s := &Server{
-		db:          db,
-		mux:         http.NewServeMux(),
-		addr:        addr,
-		resolver: resolver,
+		db:         db,
+		mux:        http.NewServeMux(),
+		addr:       addr,
+		resolver:   resolver,
+		staleAfter: cfg.StaleAfter,
 	}
 	s.registerRoutes()
 	return s
@@ -76,7 +81,11 @@ func NewServer(db *database.Database, addr string, cfg config.ADSpyConfiguration
 
 // registerRoutes sets up all HTTP routes.
 func (s *Server) registerRoutes() {
+	// Liveness probe for containers and load balancers.
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+
 	// API routes
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/objects", s.handleListObjects)
 	s.mux.HandleFunc("GET /api/objects/{id}", s.handleGetObject)
 	s.mux.HandleFunc("GET /api/objects/{id}/timeline", s.handleGetObjectTimeline)

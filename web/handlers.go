@@ -1,8 +1,10 @@
 package web
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -11,17 +13,20 @@ import (
 	"f0oster/adspy/web/sddiff"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Response types for JSON serialization
 
 type ObjectResponse struct {
-	ID        string  `json:"id"`
-	Type      string  `json:"type"`
-	DN        string  `json:"dn"`
-	UpdatedAt string  `json:"updated_at"`
-	DeletedAt *string `json:"deleted_at,omitempty"`
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	DN   string `json:"dn"`
+	// NamingContext is the directory partition the object lives in.
+	NamingContext string  `json:"naming_context"`
+	UpdatedAt     string  `json:"updated_at"`
+	DeletedAt     *string `json:"deleted_at,omitempty"`
 }
 
 type ObjectListResponse struct {
@@ -38,9 +43,43 @@ type TimelineEntry struct {
 	// ObservedAt is when the poller saw this state.
 	ObservedAt string `json:"observed_at"`
 	// WhenChanged is the object's whenChanged attribute at that point.
-	WhenChanged string          `json:"when_changed,omitempty"`
-	Snapshot    json.RawMessage `json:"snapshot"`
-	ModifiedBy  string          `json:"modified_by,omitempty"`
+	WhenChanged string `json:"when_changed,omitempty"`
+	ModifiedBy  string `json:"modified_by,omitempty"`
+	// Gap is set when this version was recorded while catching up after a
+	// period without polling. It may combine several changes.
+	Gap *PollGap `json:"gap,omitempty"`
+}
+
+// PollGap is a period in which the poller was not keeping up.
+type PollGap struct {
+	StartedAt string `json:"started_at"`
+	EndedAt   string `json:"ended_at"`
+}
+
+type TimelineResponse struct {
+	Versions []TimelineEntry `json:"versions"`
+	Total    int64           `json:"total"`
+	Limit    int             `json:"limit"`
+	Offset   int             `json:"offset"`
+}
+
+// HealthResponse describes how current the recorded data is.
+type HealthResponse struct {
+	// Status is "ok", "stale" when the poller has not reached the domain
+	// controller recently, or "unknown" when nothing has been polled yet.
+	Status           string `json:"status"`
+	DomainName       string `json:"domain_name,omitempty"`
+	DomainController string `json:"domain_controller,omitempty"`
+	LastPollAt       string `json:"last_poll_at,omitempty"`
+	LastSuccessAt    string `json:"last_success_at,omitempty"`
+	// ProcessedUSN is the cursor; HighestUSN is the newest USN the domain
+	// controller reported. Lag is the difference between them.
+	ProcessedUSN int64 `json:"processed_usn"`
+	HighestUSN   int64 `json:"highest_usn"`
+	Lag          int64 `json:"lag"`
+	// RecentFailures counts objects that failed to process in the last 24 hours.
+	RecentFailures    int64 `json:"recent_failures"`
+	StaleAfterSeconds int   `json:"stale_after_seconds"`
 }
 
 // AttributeChange is one attribute that differs between a version and the
@@ -88,6 +127,34 @@ func formatTimestamp(ts pgtype.Timestamptz) string {
 	return ts.Time.UTC().Format(time.RFC3339)
 }
 
+// pageParams reads the limit and offset query parameters.
+func pageParams(r *http.Request, defaultLimit, maxLimit int) (limit, offset int) {
+	q := r.URL.Query()
+	limit = defaultLimit
+	if parsed, err := strconv.Atoi(q.Get("limit")); err == nil && parsed > 0 && parsed <= maxLimit {
+		limit = parsed
+	}
+	if parsed, err := strconv.Atoi(q.Get("offset")); err == nil && parsed >= 0 {
+		offset = parsed
+	}
+	return limit, offset
+}
+
+func objectResponse(id pgtype.UUID, objectType, dn, namingContext string, updatedAt, deletedAt pgtype.Timestamptz) ObjectResponse {
+	obj := ObjectResponse{
+		ID:            formatUUID(id),
+		Type:          objectType,
+		DN:            dn,
+		NamingContext: namingContext,
+		UpdatedAt:     formatTimestamp(updatedAt),
+	}
+	if deletedAt.Valid {
+		ts := formatTimestamp(deletedAt)
+		obj.DeletedAt = &ts
+	}
+	return obj
+}
+
 func formatUUID(id pgtype.UUID) string {
 	if !id.Valid {
 		return ""
@@ -104,19 +171,7 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 	// Parse query parameters
 	typeFilter := q.Get("type")
 	dnSearch := q.Get("search")
-	limit := 50
-	offset := 0
-
-	if l := q.Get("limit"); l != "" {
-		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 100 {
-			limit = parsed
-		}
-	}
-	if o := q.Get("offset"); o != "" {
-		if parsed, err := strconv.Atoi(o); err == nil && parsed >= 0 {
-			offset = parsed
-		}
-	}
+	limit, offset := pageParams(r, 50, 100)
 
 	queries := sqlcgen.New(s.db.Pool())
 
@@ -145,17 +200,8 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request) {
 	// Convert to response format
 	objects := make([]ObjectResponse, 0, len(rows))
 	for _, row := range rows {
-		obj := ObjectResponse{
-			ID:        formatUUID(row.ObjectID),
-			Type:      row.ObjectType,
-			DN:        row.Distinguishedname,
-			UpdatedAt: formatTimestamp(row.UpdatedAt),
-		}
-		if row.DeletedAt.Valid {
-			ts := formatTimestamp(row.DeletedAt)
-			obj.DeletedAt = &ts
-		}
-		objects = append(objects, obj)
+		objects = append(objects, objectResponse(
+			row.ObjectID, row.ObjectType, row.Distinguishedname, row.NamingContext, row.UpdatedAt, row.DeletedAt))
 	}
 
 	writeJSON(w, http.StatusOK, ObjectListResponse{
@@ -183,18 +229,8 @@ func (s *Server) handleGetObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	obj := ObjectResponse{
-		ID:        formatUUID(row.ObjectID),
-		Type:      row.ObjectType,
-		DN:        row.Distinguishedname,
-		UpdatedAt: formatTimestamp(row.UpdatedAt),
-	}
-	if row.DeletedAt.Valid {
-		ts := formatTimestamp(row.DeletedAt)
-		obj.DeletedAt = &ts
-	}
-
-	writeJSON(w, http.StatusOK, obj)
+	writeJSON(w, http.StatusOK, objectResponse(
+		row.ObjectID, row.ObjectType, row.Distinguishedname, row.NamingContext, row.UpdatedAt, row.DeletedAt))
 }
 
 func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request) {
@@ -207,10 +243,21 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	limit, offset := pageParams(r, 50, 200)
+
 	queries := sqlcgen.New(s.db.Pool())
-	rows, err := queries.GetObjectTimeline(ctx, objectID)
+	rows, err := queries.GetObjectTimeline(ctx, sqlcgen.GetObjectTimelineParams{
+		ObjectID:  objectID,
+		RowLimit:  int32(limit),
+		RowOffset: int32(offset),
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to get timeline")
+		return
+	}
+	total, err := queries.CountObjectVersions(ctx, objectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to count versions")
 		return
 	}
 
@@ -222,15 +269,62 @@ func (s *Server) handleGetObjectTimeline(w http.ResponseWriter, r *http.Request)
 			ChangeType:  row.ChangeType,
 			ObservedAt:  formatTimestamp(row.ObservedAt),
 			WhenChanged: formatTimestamp(row.WhenChanged),
-			Snapshot:    row.AttributesSnapshot,
 		}
 		if row.ModifiedBy.Valid {
 			entry.ModifiedBy = row.ModifiedBy.String
 		}
+		if row.GapStartedAt.Valid {
+			entry.Gap = &PollGap{
+				StartedAt: formatTimestamp(row.GapStartedAt),
+				EndedAt:   formatTimestamp(row.GapEndedAt),
+			}
+		}
 		timeline = append(timeline, entry)
 	}
 
-	writeJSON(w, http.StatusOK, timeline)
+	writeJSON(w, http.StatusOK, TimelineResponse{Versions: timeline, Total: total, Limit: limit, Offset: offset})
+}
+
+// handleHealthz reports whether the web server can reach its database.
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.db.Pool().Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "database unreachable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// handleHealth reports how current the recorded data is.
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	health := HealthResponse{Status: "unknown", StaleAfterSeconds: int(s.staleAfter.Seconds())}
+
+	row, err := sqlcgen.New(s.db.Pool()).GetPollerHealth(r.Context())
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusOK, health)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to read poller health")
+		return
+	}
+
+	health.DomainName = row.DomainName
+	health.DomainController = row.DomainController
+	health.LastPollAt = formatTimestamp(row.LastPollAt)
+	health.LastSuccessAt = formatTimestamp(row.LastSuccessAt)
+	health.ProcessedUSN = row.LastProcessedUsn
+	health.HighestUSN = row.HighestUsn
+	health.Lag = max(0, row.HighestUsn-row.LastProcessedUsn)
+	health.RecentFailures = row.RecentFailures
+	if row.LastPollAt.Valid {
+		health.Status = "ok"
+		if time.Since(row.LastPollAt.Time) > s.staleAfter {
+			health.Status = "stale"
+		}
+	}
+	writeJSON(w, http.StatusOK, health)
 }
 
 func (s *Server) handleGetVersionChanges(w http.ResponseWriter, r *http.Request) {

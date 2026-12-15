@@ -2,6 +2,7 @@
     import ObjectList from './lib/ObjectList.svelte';
     import ObjectTimeline from './lib/ObjectTimeline.svelte';
     import AttributeDiff from './lib/AttributeDiff.svelte';
+    import HealthBanner from './lib/HealthBanner.svelte';
     import type { ADObject, TimelineEntry } from './lib/types';
     import { extractType } from './lib/utils';
 
@@ -37,6 +38,7 @@
     </aside>
 
     <main class="main-content">
+        <HealthBanner />
         {#if !selectedObject}
             <div class="welcome">
                 <div class="welcome-content">

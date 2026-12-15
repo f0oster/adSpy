@@ -5,8 +5,11 @@ WHERE object_id = $1
 FOR UPDATE;
 
 -- name: InsertObject :exec
-INSERT INTO Objects (object_id, object_type, distinguishedName, domain_id)
-VALUES (sqlc.arg(object_id), sqlc.arg(object_type), sqlc.arg(distinguished_name), sqlc.arg(domain_id));
+INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id)
+VALUES (
+    sqlc.arg(object_id), sqlc.arg(object_type), sqlc.arg(distinguished_name),
+    sqlc.arg(naming_context), sqlc.arg(domain_id)
+);
 
 -- name: UpdateObjectVersion :exec
 UPDATE Objects

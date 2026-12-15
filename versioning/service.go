@@ -165,6 +165,7 @@ func (s *Service) createObject(ctx context.Context, q *sqlcgen.Queries, snap *sn
 		ObjectID:          pgUUID(snap.ObjectGUID),
 		ObjectType:        snap.ObjectType,
 		DistinguishedName: snap.DN,
+		NamingContext:     snap.NamingContext,
 		DomainID:          pgUUID(s.domainID),
 	}); err != nil {
 		return fmt.Errorf("failed to insert object: %w", err)

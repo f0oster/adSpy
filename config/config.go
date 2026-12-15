@@ -28,6 +28,17 @@ type ADSpyConfiguration struct {
 	PageSize      uint32        // optional: LDAP page size, defaults to 1000
 	PollInterval  time.Duration // optional: delay between poll cycles, defaults to 5s
 	LogLevel      slog.Level    // optional: debug, info, warn or error; defaults to info
+	// Naming contexts to poll besides LDAP_BASEDN. The Configuration and
+	// Schema partitions are polled by default; the DNS application
+	// partitions are not, because DNS records change constantly.
+	PollConfiguration bool // POLL_CONFIGURATION, defaults to true
+	PollSchema        bool // POLL_SCHEMA, defaults to true
+	PollDNSZones      bool // POLL_DNS_ZONES, defaults to false
+	// RetentionDays is how long versions are kept. Zero keeps them forever.
+	RetentionDays int // RETENTION_DAYS, defaults to 0
+	// StaleAfter is how long the web UI waits without a poll before it
+	// warns that the data may be out of date.
+	StaleAfter time.Duration // STALE_AFTER, defaults to 2m
 	// AttributeExclude lists attributes to leave out of snapshots and diffs.
 	// Optional; nothing is excluded by default.
 	AttributeExclude []string
@@ -52,20 +63,25 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 	}
 
 	return ADSpyConfiguration{
-		BaseDN:           os.Getenv("LDAP_BASEDN"),
-		DcFQDN:           os.Getenv("LDAP_DCFQDN"),
-		Username:         os.Getenv("LDAP_USERNAME"),
-		Password:         os.Getenv("LDAP_PASSWORD"),
-		KeytabFile:       os.Getenv("LDAP_KEYTAB_FILE"),
-		Realm:            os.Getenv("LDAP_REALM"),
-		TLSCAFile:        os.Getenv("LDAP_TLS_CA_FILE"),
-		TLSSkipVerify:    boolEnv("LDAP_TLS_SKIP_VERIFY", false),
-		ManagementDsn:    os.Getenv("DB_MANAGEMENT_DSN"),
-		AdSpyDsn:         os.Getenv("DB_ADSPY_DSN"),
-		PageSize:         pageSize,
-		PollInterval:     durationEnv("POLL_INTERVAL", 5*time.Second),
-		LogLevel:         logLevelEnv("LOG_LEVEL", slog.LevelInfo),
-		AttributeExclude: listEnv("ATTRIBUTE_EXCLUDE"),
+		BaseDN:            os.Getenv("LDAP_BASEDN"),
+		DcFQDN:            os.Getenv("LDAP_DCFQDN"),
+		Username:          os.Getenv("LDAP_USERNAME"),
+		Password:          os.Getenv("LDAP_PASSWORD"),
+		KeytabFile:        os.Getenv("LDAP_KEYTAB_FILE"),
+		Realm:             os.Getenv("LDAP_REALM"),
+		TLSCAFile:         os.Getenv("LDAP_TLS_CA_FILE"),
+		TLSSkipVerify:     boolEnv("LDAP_TLS_SKIP_VERIFY", false),
+		ManagementDsn:     os.Getenv("DB_MANAGEMENT_DSN"),
+		AdSpyDsn:          os.Getenv("DB_ADSPY_DSN"),
+		PageSize:          pageSize,
+		PollInterval:      durationEnv("POLL_INTERVAL", 5*time.Second),
+		LogLevel:          logLevelEnv("LOG_LEVEL", slog.LevelInfo),
+		AttributeExclude:  listEnv("ATTRIBUTE_EXCLUDE"),
+		PollConfiguration: boolEnv("POLL_CONFIGURATION", true),
+		PollSchema:        boolEnv("POLL_SCHEMA", true),
+		PollDNSZones:      boolEnv("POLL_DNS_ZONES", false),
+		RetentionDays:     intEnv("RETENTION_DAYS", 0),
+		StaleAfter:        durationEnv("STALE_AFTER", 2*time.Minute),
 	}
 }
 
@@ -84,6 +100,18 @@ func listEnv(name string) []string {
 		}
 	}
 	return items
+}
+
+func intEnv(name string, fallback int) int {
+	v := os.Getenv(name)
+	if v == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(v)
+	if err != nil || parsed < 0 {
+		log.Fatalf("%s must be a whole number of zero or more, got %q", name, v)
+	}
+	return parsed
 }
 
 func boolEnv(name string, fallback bool) bool {

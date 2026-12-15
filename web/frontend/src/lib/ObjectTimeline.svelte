@@ -12,7 +12,11 @@
 
     let { object, onexpand, changes }: Props = $props();
 
+    const PAGE_SIZE = 50;
+
     let timeline: TimelineEntry[] = $state([]);
+    let total = $state(0);
+    let loadingMore = $state(false);
     let loading = $state(false);
     let error: string | null = $state(null);
     let expandedVersion: number | null = $state(null);
@@ -28,12 +32,33 @@
         error = null;
         expandedVersion = null;
         try {
-            timeline = await fetchObjectTimeline(objectId);
+            const page = await fetchObjectTimeline(objectId, PAGE_SIZE, 0);
+            timeline = page.versions;
+            total = page.total;
         } catch (e) {
             error = getErrorMessage(e);
             timeline = [];
+            total = 0;
         } finally {
             loading = false;
+        }
+    }
+
+    async function loadMore() {
+        if (!object || loadingMore) return;
+        const objectId = object.id;
+        loadingMore = true;
+        try {
+            const page = await fetchObjectTimeline(objectId, PAGE_SIZE, timeline.length);
+            // Ignore the answer if another object was selected meanwhile.
+            if (object?.id === objectId) {
+                timeline = [...timeline, ...page.versions];
+                total = page.total;
+            }
+        } catch (e) {
+            error = getErrorMessage(e);
+        } finally {
+            loadingMore = false;
         }
     }
 
@@ -60,7 +85,7 @@
                 <div class="version" class:expanded={expandedVersion === entry.version_id}>
                     <button class="version-header" onclick={() => toggleVersion(entry.version_id)}>
                         <div class="version-meta">
-                            <span class="version-number">v{timeline.length - index}</span>
+                            <span class="version-number">v{total - index}</span>
                             <span class="usn">{entry.change_type}</span>
                             <span class="usn">USN {entry.usn_changed}</span>
                         </div>
@@ -77,6 +102,13 @@
 
                     {#if expandedVersion === entry.version_id}
                         <div class="version-details">
+                            {#if entry.gap}
+                                <p class="gap-note">
+                                    The poller was not running between {formatFullDate(entry.gap.started_at)}
+                                    and {formatFullDate(entry.gap.ended_at)}. If this object changed more than
+                                    once in that time, those changes are combined here.
+                                </p>
+                            {/if}
                             {#if changes}
                                 {@render changes(entry)}
                             {/if}
@@ -84,11 +116,42 @@
                     {/if}
                 </div>
             {/each}
+            {#if timeline.length < total}
+                <button class="load-more" onclick={loadMore} disabled={loadingMore}>
+                    {loadingMore ? 'Loading...' : `Show older versions (${total - timeline.length} more)`}
+                </button>
+            {/if}
         </div>
     {/if}
 </div>
 
 <style>
+    .gap-note {
+        margin: 0 0 1rem;
+        padding: 0.6rem 0.9rem;
+        border-left: 3px solid var(--diff-move);
+        background: var(--diff-move-bg);
+        color: var(--text-secondary);
+        font-size: 0.85rem;
+    }
+
+    .load-more {
+        display: block;
+        width: 100%;
+        margin-bottom: 1rem;
+        padding: 0.75rem;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: 8px;
+        color: var(--text-secondary);
+        cursor: pointer;
+    }
+
+    .load-more:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
     .timeline-container {
         display: flex;
         flex-direction: column;

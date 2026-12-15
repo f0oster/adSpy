@@ -30,18 +30,21 @@ type Attributeschema struct {
 }
 
 type Domain struct {
-	DomainID         pgtype.UUID `json:"domain_id"`
-	DomainName       string      `json:"domain_name"`
-	DomainController string      `json:"domain_controller"`
-	DcInvocationID   pgtype.UUID `json:"dc_invocation_id"`
-	LastProcessedUsn int64       `json:"last_processed_usn"`
-	HighestUsn       int64       `json:"highest_usn"`
+	DomainID         pgtype.UUID        `json:"domain_id"`
+	DomainName       string             `json:"domain_name"`
+	DomainController string             `json:"domain_controller"`
+	DcInvocationID   pgtype.UUID        `json:"dc_invocation_id"`
+	LastProcessedUsn int64              `json:"last_processed_usn"`
+	HighestUsn       int64              `json:"highest_usn"`
+	LastPollAt       pgtype.Timestamptz `json:"last_poll_at"`
+	LastSuccessAt    pgtype.Timestamptz `json:"last_success_at"`
 }
 
 type Object struct {
 	ObjectID          pgtype.UUID        `json:"object_id"`
 	ObjectType        string             `json:"object_type"`
 	Distinguishedname string             `json:"distinguishedname"`
+	NamingContext     string             `json:"naming_context"`
 	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
 	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
 	DomainID          pgtype.UUID        `json:"domain_id"`
@@ -70,4 +73,14 @@ type Pollfailure struct {
 	UsnChanged        pgtype.Int8        `json:"usn_changed"`
 	Error             string             `json:"error"`
 	OccurredAt        pgtype.Timestamptz `json:"occurred_at"`
+}
+
+type Pollgap struct {
+	GapID          int64              `json:"gap_id"`
+	DomainID       pgtype.UUID        `json:"domain_id"`
+	DcInvocationID pgtype.UUID        `json:"dc_invocation_id"`
+	StartedAt      pgtype.Timestamptz `json:"started_at"`
+	EndedAt        pgtype.Timestamptz `json:"ended_at"`
+	UsnFrom        int64              `json:"usn_from"`
+	UsnTo          int64              `json:"usn_to"`
 }

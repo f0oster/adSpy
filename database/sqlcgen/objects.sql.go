@@ -45,14 +45,18 @@ func (q *Queries) GetObjectState(ctx context.Context, objectID pgtype.UUID) (Get
 }
 
 const insertObject = `-- name: InsertObject :exec
-INSERT INTO Objects (object_id, object_type, distinguishedName, domain_id)
-VALUES ($1, $2, $3, $4)
+INSERT INTO Objects (object_id, object_type, distinguishedName, naming_context, domain_id)
+VALUES (
+    $1, $2, $3,
+    $4, $5
+)
 `
 
 type InsertObjectParams struct {
 	ObjectID          pgtype.UUID `json:"object_id"`
 	ObjectType        string      `json:"object_type"`
 	DistinguishedName string      `json:"distinguished_name"`
+	NamingContext     string      `json:"naming_context"`
 	DomainID          pgtype.UUID `json:"domain_id"`
 }
 
@@ -61,6 +65,7 @@ func (q *Queries) InsertObject(ctx context.Context, arg InsertObjectParams) erro
 		arg.ObjectID,
 		arg.ObjectType,
 		arg.DistinguishedName,
+		arg.NamingContext,
 		arg.DomainID,
 	)
 	return err

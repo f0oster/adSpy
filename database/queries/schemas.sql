@@ -1,4 +1,4 @@
--- name: UpsertAttributeSchema :exec
+-- name: UpsertAttributeSchema :batchexec
 INSERT INTO AttributeSchemas (
     object_guid, domain_id, ldap_display_name, attribute_name, attribute_id,
     attribute_syntax, om_syntax, syntax_name, is_single_valued

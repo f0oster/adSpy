@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"f0oster/adspy/activedirectory"
 	"f0oster/adspy/config"
@@ -55,12 +56,23 @@ func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error
 	if len(cfg.AttributeExclude) > 0 {
 		slog.Info("excluding attributes from snapshots", "attributes", cfg.AttributeExclude)
 	}
-	source := &poller.ADSource{AD: ad, Snapshots: snapshots}
 	store := &poller.PGStore{
 		Pool:       db.Pool(),
 		Versioning: versioning.NewService(ad.DomainId, ad.SchemaRegistry),
 		DomainID:   ad.DomainId,
 		DomainName: ad.RootDSE.DefaultNamingContext,
+		// A few missed cycles are normal; a longer silence is a gap in which
+		// several changes to one object may have been collapsed into one.
+		GapThreshold: max(time.Minute, 6*cfg.PollInterval),
+	}
+	source := &poller.ADSource{
+		AD:        ad,
+		Snapshots: snapshots,
+		NamingContexts: poller.SelectNamingContexts(
+			ad.BaseDn, ad.RootDSE, cfg.PollConfiguration, cfg.PollSchema, cfg.PollDNSZones),
+		SchemaChanged: func(ctx context.Context) error {
+			return store.PersistSchemas(ctx, ad.SchemaRegistry.GetAllSchemas())
+		},
 	}
 
 	identity, err := source.Identity(ctx)
@@ -74,8 +86,13 @@ func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error
 		return err
 	}
 
+	if cfg.RetentionDays > 0 {
+		slog.Info("retention enabled", "days", cfg.RetentionDays)
+		go store.RunRetention(ctx, time.Duration(cfg.RetentionDays)*24*time.Hour)
+	}
+
 	slog.Info("adSpy poller initialized - monitoring AD for changes",
-		"domain_controller", ad.DomainControllerFQDN, "base_dn", ad.BaseDn, "interval", cfg.PollInterval)
+		"domain_controller", ad.DomainControllerFQDN, "naming_contexts", source.NamingContexts, "interval", cfg.PollInterval)
 
 	p := &poller.Poller{Source: source, Store: store, Interval: cfg.PollInterval}
 	return p.Run(ctx)

@@ -8,6 +8,7 @@ import (
 
 	"f0oster/adspy/activedirectory/schema"
 	"f0oster/adspy/database/dbtest"
+	"f0oster/adspy/database/sqlcgen"
 	"f0oster/adspy/snapshot"
 	"f0oster/adspy/versioning"
 
@@ -328,5 +329,147 @@ func TestPGStore_RepeatAfterNoTrackedChangeIsSkipped(t *testing.T) {
 	}
 	if n := f.count(t, "SELECT last_processed_usn FROM Objects WHERE object_id = $1", id); n != 11 {
 		t.Errorf("last processed USN is %d, want 11", n)
+	}
+}
+
+func TestPGStore_GapIsRecordedWhenCatchingUpAfterSilence(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	f.store.GapThreshold = time.Minute
+	id := uuid.New()
+
+	commit := func(usn int64, s *snapshot.Snapshot) {
+		t.Helper()
+		page := Page{InvocationID: f.identity.InvocationID, Snapshots: []*snapshot.Snapshot{s}}
+		if _, err := f.store.ApplyPage(ctx, page, &Commit{Cursor: usn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	commit(100, snap(id, 100, map[string][]string{"cn": {"alice"}, "description": {"one"}}))
+	commit(110, snap(id, 110, map[string][]string{"cn": {"alice"}, "description": {"two"}}))
+	if n := f.count(t, "SELECT count(*) FROM PollGaps"); n != 0 {
+		t.Fatalf("%d gaps recorded while polling normally, want 0", n)
+	}
+
+	// The poller was down for an hour.
+	if _, err := f.pool.Exec(ctx, "UPDATE Domains SET last_success_at = now() - interval '1 hour'"); err != nil {
+		t.Fatal(err)
+	}
+	commit(200, snap(id, 150, map[string][]string{"cn": {"alice"}, "description": {"three"}}))
+
+	var from, to int64
+	if err := f.pool.QueryRow(ctx, "SELECT usn_from, usn_to FROM PollGaps").Scan(&from, &to); err != nil {
+		t.Fatalf("expected exactly one gap: %v", err)
+	}
+	if from != 111 || to != 200 {
+		t.Errorf("gap covers USN %d-%d, want 111-200", from, to)
+	}
+
+	// Only the version recorded while catching up is marked.
+	rows, err := sqlcgen.New(f.pool).GetObjectTimeline(ctx, sqlcgen.GetObjectTimelineParams{
+		ObjectID: pgUUID(id), RowLimit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("timeline has %d versions, want 3", len(rows))
+	}
+	for _, row := range rows {
+		if want := row.UsnChanged == 150; row.GapStartedAt.Valid != want {
+			t.Errorf("version at USN %d: marked as following a gap = %v, want %v", row.UsnChanged, row.GapStartedAt.Valid, want)
+		}
+	}
+}
+
+func TestPGStore_HeartbeatMarksSuccessOnlyWhenCaughtUp(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	if _, err := f.store.ApplyPage(ctx, Page{}, &Commit{Cursor: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, "UPDATE Domains SET last_success_at = NULL, last_poll_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+
+	state := func() (polled, succeeded bool) {
+		t.Helper()
+		if err := f.pool.QueryRow(ctx,
+			"SELECT last_poll_at IS NOT NULL, last_success_at IS NOT NULL FROM Domains").Scan(&polled, &succeeded); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	// There is work to do: the domain controller was reached, nothing more.
+	if err := f.store.Heartbeat(ctx, 150); err != nil {
+		t.Fatal(err)
+	}
+	if polled, succeeded := state(); !polled || succeeded {
+		t.Errorf("behind: polled=%v succeeded=%v, want true and false", polled, succeeded)
+	}
+
+	// Nothing new: the poller is caught up.
+	if err := f.store.Heartbeat(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, succeeded := state(); !succeeded {
+		t.Error("an idle cycle should count as caught up")
+	}
+}
+
+func TestPGStore_PruneKeepsTheCurrentVersion(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	changed, untouched := uuid.New(), uuid.New()
+
+	old := time.Now().Add(-100 * 24 * time.Hour)
+	aged := func(s *snapshot.Snapshot) *snapshot.Snapshot { s.ObservedAt = old; return s }
+
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{
+		aged(snap(changed, 10, map[string][]string{"cn": {"alice"}, "description": {"one"}})),
+		aged(snap(untouched, 11, map[string][]string{"cn": {"bob"}})),
+	}})
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{
+		aged(snap(changed, 12, map[string][]string{"cn": {"alice"}, "description": {"two"}})),
+	}})
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{
+		snap(changed, 13, map[string][]string{"cn": {"alice"}, "description": {"three"}}),
+	}})
+
+	pruned, err := f.store.Prune(ctx, time.Now().Add(-30*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned.Versions != 2 {
+		t.Errorf("pruned %d versions, want 2", pruned.Versions)
+	}
+	if n := f.count(t, "SELECT count(*) FROM ObjectVersions WHERE object_id = $1", changed); n != 1 {
+		t.Errorf("changed object has %d versions left, want 1", n)
+	}
+	// Its only version is older than the cutoff but is its current state.
+	if n := f.count(t, "SELECT count(*) FROM ObjectVersions WHERE object_id = $1", untouched); n != 1 {
+		t.Errorf("untouched object has %d versions left, want 1", n)
+	}
+	if n := f.count(t, "SELECT count(*) FROM AttributeChanges"); n != 1 {
+		t.Errorf("%d change rows left, want 1 (those of pruned versions go with them)", n)
+	}
+}
+
+func TestPGStore_StoresNamingContext(t *testing.T) {
+	f := newStoreFixture(t)
+	id := uuid.New()
+	s := snap(id, 10, map[string][]string{"cn": {"alice"}})
+	s.NamingContext = "CN=Configuration,DC=example,DC=com"
+	f.apply(t, Page{Snapshots: []*snapshot.Snapshot{s}})
+
+	var nc string
+	if err := f.pool.QueryRow(context.Background(),
+		"SELECT naming_context FROM Objects WHERE object_id = $1", id).Scan(&nc); err != nil {
+		t.Fatal(err)
+	}
+	if nc != s.NamingContext {
+		t.Errorf("naming context = %q, want %q", nc, s.NamingContext)
 	}
 }

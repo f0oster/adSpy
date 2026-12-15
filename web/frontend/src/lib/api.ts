@@ -1,6 +1,7 @@
 import type {
   ObjectsResponse,
-  TimelineEntry,
+  TimelineResponse,
+  Health,
   AttributeChange,
   SDDiffResponse,
   FetchObjectsParams,
@@ -48,10 +49,16 @@ export async function fetchObjects(params: FetchObjectsParams = {}): Promise<Obj
   return handleResponse<ObjectsResponse>(response, endpoint);
 }
 
-export async function fetchObjectTimeline(id: string): Promise<TimelineEntry[]> {
-  const endpoint = `${API_BASE}/objects/${id}/timeline`;
+export async function fetchObjectTimeline(id: string, limit = 50, offset = 0): Promise<TimelineResponse> {
+  const endpoint = `${API_BASE}/objects/${id}/timeline?limit=${limit}&offset=${offset}`;
   const response = await fetch(endpoint);
-  return handleResponse<TimelineEntry[]>(response, endpoint);
+  return handleResponse<TimelineResponse>(response, endpoint);
+}
+
+export async function fetchHealth(): Promise<Health> {
+  const endpoint = `${API_BASE}/health`;
+  const response = await fetch(endpoint);
+  return handleResponse<Health>(response, endpoint);
 }
 
 export async function fetchVersionChanges(versionId: number): Promise<AttributeChange[]> {
