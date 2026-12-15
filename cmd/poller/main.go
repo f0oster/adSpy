@@ -111,6 +111,11 @@ func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error
 	// and nothing in the directory says so. Say it here.
 	if ok, err := ad.CanReadDeletedObjects(ad.BaseDn); err != nil {
 		slog.Warn("could not check access to the Deleted Objects container", "error", err)
+	} else if !ok && cfg.DeletionSweepInterval <= 0 {
+		slog.Warn("the service account cannot read the Deleted Objects container and the periodic check for missing objects "+
+			"is turned off (DELETION_SWEEP_INTERVAL=0), so deletions are not recorded at all. "+
+			"Run the poller with -check-deleted for details.",
+			"account", cfg.Username)
 	} else if !ok {
 		slog.Warn("the service account cannot read the Deleted Objects container, so deletions are not seen as they happen; "+
 			"they are only noticed by the periodic check for missing objects. Run the poller with -check-deleted for details.",

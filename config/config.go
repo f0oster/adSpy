@@ -86,7 +86,7 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 		PollSchema:            boolEnv("POLL_SCHEMA", true),
 		PollDNSZones:          boolEnv("POLL_DNS_ZONES", false),
 		RetentionDays:         intEnv("RETENTION_DAYS", 0),
-		DeletionSweepInterval: durationEnv("DELETION_SWEEP_INTERVAL", 15*time.Minute),
+		DeletionSweepInterval: durationOrOffEnv("DELETION_SWEEP_INTERVAL", 15*time.Minute),
 		StaleAfter:            durationEnv("STALE_AFTER", 2*time.Minute),
 	}
 }
@@ -140,6 +140,24 @@ func durationEnv(name string, fallback time.Duration) time.Duration {
 	parsed, err := time.ParseDuration(v)
 	if err != nil || parsed <= 0 {
 		log.Fatalf("%s must be a positive duration such as 5s or 1m, got %q", name, v)
+	}
+	return parsed
+}
+
+// durationOrOffEnv is durationEnv for a setting that zero turns off.
+func durationOrOffEnv(name string, fallback time.Duration) time.Duration {
+	return parseDurationOrOff(name, os.Getenv(name), fallback, log.Fatalf)
+}
+
+func parseDurationOrOff(name, v string, fallback time.Duration, fail func(string, ...any)) time.Duration {
+	if v == "" {
+		return fallback
+	}
+	// A bare 0 has no unit, which time.ParseDuration also accepts.
+	parsed, err := time.ParseDuration(v)
+	if err != nil || parsed < 0 {
+		fail("%s must be a duration such as 15m or 6h, or 0 to turn it off, got %q", name, v)
+		return fallback
 	}
 	return parsed
 }
