@@ -83,6 +83,7 @@ LDAP_KEYTAB_FILE="/path/to/svc-adspy.keytab"  # use a keytab instead of the pass
 LDAP_REALM="EXAMPLE.COM"                      # if it differs from the domain in LDAP_USERNAME
 LDAP_TLS_CA_FILE="/path/to/ca.pem"            # CA that issued the DC's LDAPS certificate
 LDAP_TLS_SKIP_VERIFY=false                    # skip certificate checks (lab use only)
+LDAP_STARTTLS=false                           # use StartTLS on port 389 instead of LDAPS on 636
 ```
 
 These settings are optional and shown with their defaults:
@@ -135,7 +136,9 @@ The change that added deletion tracking altered the schema, so a database create
 
 ### LDAP authentication
 
-The poller and the web server both connect to the domain controller over LDAPS and authenticate with Kerberos, using channel binding. You can supply either a password or a keytab for the service account.
+The poller and the web server both connect to the domain controller over LDAPS (port 636) and authenticate with Kerberos, using channel binding. You can supply either a password or a keytab for the service account.
+
+If port 636 is not reachable, set `LDAP_STARTTLS=true`. adSpy then connects on port 389 and upgrades the connection to TLS before sending anything. The certificate checks and the Kerberos bind are the same. Unencrypted LDAP is not supported.
 
 ## Development
 
@@ -200,7 +203,7 @@ Compose builds two images from `docker/Dockerfile`, one for the poller and one f
 
 - The web image already includes the built frontend, so there's no separate frontend container.
 - Both images are Alpine-based and run as a non-root user (`adspy`, UID 10001). Anything you put in `docker/secrets/` needs to be readable by that user.
-- The containers need to be able to resolve the domain controller in DNS, and reach it on ports 88 (Kerberos) and 636 (LDAPS).
+- The containers need to be able to resolve the domain controller in DNS, and reach it on ports 88 (Kerberos) and 636 (LDAPS), or 389 with `LDAP_STARTTLS=true`.
 
 These images are meant for local development and aren't published anywhere.
 

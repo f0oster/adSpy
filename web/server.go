@@ -9,6 +9,7 @@ import (
 
 	"f0oster/adspy/config"
 	"f0oster/adspy/database"
+	"f0oster/adspy/internal/ldapconn"
 
 	"github.com/f0oster/gontsd"
 )
@@ -30,9 +31,9 @@ type Server struct {
 // NewServer creates a new web server instance.
 func NewServer(db *database.Database, addr string, cfg config.ADSpyConfiguration) *Server {
 	// Create LDAP client for SID/GUID resolution. Like the poller it uses
-	// LDAPS with a channel-bound Kerberos bind; the keytab is used when one
-	// is configured and the password otherwise.
-	ldapServer := "ldaps://" + cfg.DcFQDN + ":636"
+	// LDAPS (or StartTLS on port 389) with a channel-bound Kerberos bind;
+	// the keytab is used when one is configured and the password otherwise.
+	ldapServer := ldapconn.URL(cfg.DcFQDN, cfg.StartTLS)
 	credential := "password"
 	if cfg.KeytabFile != "" {
 		credential = "keytab"
@@ -50,6 +51,7 @@ func NewServer(db *database.Database, addr string, cfg config.ADSpyConfiguration
 		KeytabFile:         cfg.KeytabFile,
 		CAFile:             cfg.TLSCAFile,
 		InsecureSkipVerify: cfg.TLSSkipVerify,
+		UseTLS:             cfg.StartTLS,
 	})
 
 	var resolver *gontsd.Resolver

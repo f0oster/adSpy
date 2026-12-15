@@ -24,6 +24,10 @@ type Config struct {
 	KeytabFile string // optional, used instead of Password when set
 	CAFile     string // optional PEM bundle, defaults to the system trust store
 	SkipVerify bool
+	// StartTLS connects on port 389 and upgrades the connection to TLS,
+	// instead of using LDAPS on port 636. The same certificate checks and
+	// the same channel-bound Kerberos bind apply.
+	StartTLS bool
 	// Timeout bounds each LDAP request. Zero means 60 seconds.
 	Timeout time.Duration
 }
@@ -51,7 +55,8 @@ func Dial(cfg Config) (*Client, error) {
 	return &Client{cfg: cfg, conn: conn, generation: 1}, nil
 }
 
-// connect dials LDAPS and performs a Kerberos SASL/GSSAPI bind tied to the
+// connect opens a TLS-protected LDAP connection (LDAPS, or StartTLS on port
+// 389 when configured) and performs a Kerberos SASL/GSSAPI bind tied to the
 // TLS channel (RFC 5929 tls-server-end-point).
 func connect(cfg Config) (*ldap.Conn, error) {
 	user, realm, err := splitPrincipal(cfg.Username, cfg.Realm)
@@ -70,19 +75,27 @@ func connect(cfg Config) (*ldap.Conn, error) {
 	defer krb5Client.Destroy()
 
 	if cfg.SkipVerify {
-		slog.Warn("LDAPS certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)")
+		slog.Warn("LDAP certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)")
 	}
 	tlsConfig, err := newTLSConfig(cfg.DCFQDN, cfg.CAFile, cfg.SkipVerify)
 	if err != nil {
 		return nil, fmt.Errorf("setting up TLS: %w", err)
 	}
 
-	url := fmt.Sprintf("ldaps://%s:636", cfg.DCFQDN)
+	url := URL(cfg.DCFQDN, cfg.StartTLS)
 	conn, err := ldap.DialURL(url, ldap.DialWithTLSConfig(tlsConfig))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", url, err)
 	}
 	conn.SetTimeout(cfg.Timeout)
+	if cfg.StartTLS {
+		// Nothing is sent before this succeeds, so a server that cannot do
+		// TLS is never spoken to in the clear.
+		if err := conn.StartTLS(tlsConfig); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("starting TLS on %s: %w", url, err)
+		}
+	}
 
 	tlsState, ok := conn.TLSConnectionState()
 	if !ok {
@@ -109,6 +122,15 @@ func connect(cfg Config) (*ldap.Conn, error) {
 	slog.Info("authenticated to domain controller", "url", url, "identity", res.AuthzID)
 
 	return conn, nil
+}
+
+// URL is the address used to reach a domain controller: LDAPS on port 636,
+// or plain LDAP on port 389 when the connection is upgraded with StartTLS.
+func URL(dcFQDN string, startTLS bool) string {
+	if startTLS {
+		return fmt.Sprintf("ldap://%s:389", dcFQDN)
+	}
+	return fmt.Sprintf("ldaps://%s:636", dcFQDN)
 }
 
 // Search runs a search. If the connection has been lost it is re-established

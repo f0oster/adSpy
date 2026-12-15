@@ -22,7 +22,8 @@ type ADSpyConfiguration struct {
 	KeytabFile    string // optional: Kerberos keytab, used instead of Password when set
 	Realm         string // optional: Kerberos realm, defaults to the UPN suffix of Username
 	TLSCAFile     string // optional: PEM CA bundle for LDAPS, defaults to the system trust store
-	TLSSkipVerify bool   // optional: skip LDAPS certificate verification
+	TLSSkipVerify bool   // optional: skip LDAP certificate verification
+	StartTLS      bool   // optional: StartTLS on port 389 instead of LDAPS on 636
 	ManagementDsn string
 	AdSpyDsn      string
 	PageSize      uint32        // optional: LDAP page size, defaults to 1000
@@ -74,6 +75,7 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 		Realm:                 os.Getenv("LDAP_REALM"),
 		TLSCAFile:             os.Getenv("LDAP_TLS_CA_FILE"),
 		TLSSkipVerify:         boolEnv("LDAP_TLS_SKIP_VERIFY", false),
+		StartTLS:              boolEnv("LDAP_STARTTLS", false),
 		ManagementDsn:         os.Getenv("DB_MANAGEMENT_DSN"),
 		AdSpyDsn:              os.Getenv("DB_ADSPY_DSN"),
 		PageSize:              pageSize,

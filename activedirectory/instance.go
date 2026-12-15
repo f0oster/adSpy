@@ -27,6 +27,7 @@ func NewActiveDirectoryInstance(cfg config.ADSpyConfiguration) (*ActiveDirectory
 		KeytabFile: cfg.KeytabFile,
 		CAFile:     cfg.TLSCAFile,
 		SkipVerify: cfg.TLSSkipVerify,
+		StartTLS:   cfg.StartTLS,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to the Active Directory domain: %w", err)
