@@ -4,3 +4,15 @@ updates:
     directory: /
     schedule:
       interval: daily
+  - package-ecosystem: bun
+    directory: /web/frontend
+    schedule:
+      interval: weekly
+    # One pull request for all minor and patch updates.
+    groups:
+      frontend:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
