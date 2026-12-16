@@ -166,6 +166,9 @@ func (s *PGStore) ApplyPage(ctx context.Context, page Page, commit *Commit) (int
 			return 0, fmt.Errorf("update domain cursor failed: %w", err)
 		}
 	}
+	if err := q.RecordProgress(ctx, pgUUID(s.DomainID)); err != nil {
+		return 0, fmt.Errorf("record progress failed: %w", err)
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("commit transaction failed: %w", err)

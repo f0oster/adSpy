@@ -205,6 +205,8 @@ func (p *Poller) Cycle(ctx context.Context) error {
 		return fmt.Errorf("recording heartbeat: %w", err)
 	}
 
+	// The domain controller lost changes without getting a new invocation ID,
+	// as an unsupported restore does. The web UI reports this as stalled.
 	if highest < p.cursor {
 		slog.Warn("highest committed USN is behind the cursor", "highest", highest, "cursor", p.cursor)
 		return nil

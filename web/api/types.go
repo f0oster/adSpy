@@ -150,9 +150,22 @@ type NamingContext struct {
 
 // Health describes how current the recorded data is.
 type Health struct {
-	// Status is "ok", "stale" when the poller has not reached the domain
-	// controller recently, or "unknown" when nothing has been polled yet.
-	Status           string `json:"status" ts:"'ok' | 'stale' | 'unknown'"`
+	// Status is one of:
+	//   "unknown"  nothing has been polled yet
+	//   "syncing"  a full sync is running
+	//   "ok"       the poller is working; Lag says whether it is caught up
+	//   "stalled"  the poller runs but records nothing; see StalledReason
+	//   "stale"    nothing has been heard from the poller recently
+	Status string `json:"status" ts:"'unknown' | 'syncing' | 'ok' | 'stalled' | 'stale'"`
+	// StalledReason is "no_progress" when there are changes to record but
+	// none have been stored for a while, or "usn_behind" when the domain
+	// controller's newest USN is lower than one already processed.
+	StalledReason string `json:"stalled_reason,omitempty" ts:"'no_progress' | 'usn_behind'"`
+	// FirstSync says whether a full sync is the first one, as opposed to one
+	// that follows a change or restore of the domain controller.
+	FirstSync bool `json:"first_sync"`
+	// SyncedObjects counts the objects a running full sync has stored.
+	SyncedObjects    int64  `json:"synced_objects"`
 	DomainName       string `json:"domain_name,omitempty"`
 	DomainController string `json:"domain_controller,omitempty"`
 	LastPollAt       string `json:"last_poll_at,omitempty"`

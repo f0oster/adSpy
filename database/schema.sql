@@ -13,7 +13,10 @@ CREATE TABLE Domains (
     -- When the poller last reached the domain controller.
     last_poll_at TIMESTAMPTZ,
     -- When the poller was last fully caught up.
-    last_success_at TIMESTAMPTZ
+    last_success_at TIMESTAMPTZ,
+    -- When the poller last stored a page of objects or was caught up. If it
+    -- is behind and this does not move, the poller is stuck.
+    progress_at TIMESTAMPTZ
 );
 
 CREATE TABLE Objects (

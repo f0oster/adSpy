@@ -622,11 +622,34 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	health.HighestUSN = row.HighestUsn
 	health.Lag = max(0, row.HighestUsn-row.LastProcessedUsn)
 	health.RecentFailures = row.RecentFailures
-	if row.LastPollAt.Valid {
-		health.Status = "ok"
-		if time.Since(row.LastPollAt.Time) > s.staleAfter {
-			health.Status = "stale"
-		}
+	health.Status, health.StalledReason = pollerStatus(row, time.Now(), s.staleAfter)
+	if row.LastProcessedUsn == 0 {
+		health.FirstSync = !row.LastSuccessAt.Valid
+		health.SyncedObjects = row.SyncedObjects
 	}
 	writeJSON(w, http.StatusOK, health)
+}
+
+// pollerStatus works out the status described on api.Health.
+func pollerStatus(row sqlcgen.GetPollerHealthRow, now time.Time, staleAfter time.Duration) (status, stalledReason string) {
+	if !row.LastPollAt.Valid {
+		return "unknown", ""
+	}
+	// A cycle records contact only when it starts, and a full sync is one
+	// long cycle. Each page it stores shows that the poller is alive too.
+	lastSeen := row.LastPollAt.Time
+	if row.ProgressAt.Valid && row.ProgressAt.Time.After(lastSeen) {
+		lastSeen = row.ProgressAt.Time
+	}
+	switch {
+	case now.Sub(lastSeen) > staleAfter:
+		return "stale", ""
+	case row.HighestUsn < row.LastProcessedUsn:
+		return "stalled", "usn_behind"
+	case row.HighestUsn > row.LastProcessedUsn && row.ProgressAt.Valid && now.Sub(row.ProgressAt.Time) > staleAfter:
+		return "stalled", "no_progress"
+	case row.LastProcessedUsn == 0:
+		return "syncing", ""
+	}
+	return "ok", ""
 }

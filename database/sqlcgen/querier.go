@@ -33,7 +33,9 @@ type Querier interface {
 	GetObjectTimeline(ctx context.Context, arg GetObjectTimelineParams) ([]GetObjectTimelineRow, error)
 	GetObjectTypes(ctx context.Context) ([]string, error)
 	// The most recently polled domain, with the number of objects that failed
-	// to process in the last 24 hours.
+	// to process in the last 24 hours. While a full sync runs, the cursor is 0
+	// and synced_objects counts the objects it has been through: their USNs are
+	// cleared when it starts.
 	GetPollerHealth(ctx context.Context) (GetPollerHealthRow, error)
 	GetVersion(ctx context.Context, versionID int64) (GetVersionRow, error)
 	GetVersionChanges(ctx context.Context, versionID int64) ([]GetVersionChangesRow, error)
@@ -66,8 +68,14 @@ type Querier interface {
 	// is always kept, however old, so every object keeps its latest state.
 	PruneVersions(ctx context.Context, arg PruneVersionsParams) (int64, error)
 	// Records that the domain controller was reached. If there is nothing new to
-	// process, the poller is also caught up.
+	// process, the poller is also caught up. A highest USN below the processed
+	// one is neither: the domain controller has lost changes adSpy has seen.
+	//
+	// After a silence, such as a restart, the time without progress is counted
+	// from now, so that the poller gets a chance to catch up.
 	RecordHeartbeat(ctx context.Context, arg RecordHeartbeatParams) error
+	// Records that a page of objects was stored.
+	RecordProgress(ctx context.Context, domainID pgtype.UUID) error
 	ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncStateParams) error
 	// Moves the cursor. The poller is caught up at this point.
 	UpdateDomainLastProcessedUSN(ctx context.Context, arg UpdateDomainLastProcessedUSNParams) error

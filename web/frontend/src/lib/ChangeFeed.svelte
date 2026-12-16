@@ -2,6 +2,7 @@
     import { onMount, untrack } from 'svelte';
     import { fetchChanges, fetchChangedAttributes, fetchObjectTypes } from './api';
     import { fetchNewer } from './feed';
+    import { healthMonitor } from './health.svelte';
     import type { FeedItem } from './types';
     import {
         extractName, extractType, formatTime, formatDay, formatRelative, formatFullDate, getErrorMessage,
@@ -286,7 +287,11 @@
             <button class="link-btn" onclick={clearFilters}>Clear filters</button>
         {:else}
             <strong>No changes have been recorded yet</strong>
-            Changes appear here once the poller has seen them.
+            {#if healthMonitor.health?.status === 'syncing' && healthMonitor.health.first_sync}
+                The initial sync is still running. Changes appear here once it has finished.
+            {:else}
+                Changes appear here once the poller has seen them.
+            {/if}
         {/if}
     </div>
 {:else}

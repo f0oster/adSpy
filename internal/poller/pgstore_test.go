@@ -417,6 +417,68 @@ func TestPGStore_HeartbeatMarksSuccessOnlyWhenCaughtUp(t *testing.T) {
 	if _, succeeded := state(); !succeeded {
 		t.Error("an idle cycle should count as caught up")
 	}
+
+	// A lower USN than was already processed is not.
+	if _, err := f.pool.Exec(ctx, "UPDATE Domains SET last_success_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Heartbeat(ctx, 90); err != nil {
+		t.Fatal(err)
+	}
+	if _, succeeded := state(); succeeded {
+		t.Error("a USN that went backwards should not count as caught up")
+	}
+}
+
+func TestPGStore_Progress(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	heartbeat := func(highest int64) {
+		t.Helper()
+		if err := f.store.Heartbeat(ctx, highest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(polled, progress string) {
+		t.Helper()
+		if _, err := f.pool.Exec(ctx, "UPDATE Domains SET last_poll_at = now() - $1::interval, progress_at = now() - $2::interval",
+			polled, progress); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string, want bool) {
+		t.Helper()
+		var recent bool
+		if err := f.pool.QueryRow(ctx, "SELECT progress_at > now() - interval '1 minute' FROM Domains").Scan(&recent); err != nil {
+			t.Fatal(err)
+		}
+		if recent != want {
+			t.Errorf("%s: progress is recent = %v, want %v", when, recent, want)
+		}
+	}
+
+	heartbeat(150)
+	check("first contact", true)
+
+	set("5 seconds", "10 minutes")
+	heartbeat(150)
+	check("reached again with nothing stored", false)
+
+	if _, err := f.store.ApplyPage(ctx, Page{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("page stored", true)
+
+	set("10 minutes", "10 minutes")
+	heartbeat(150)
+	check("first contact after a silence", true)
+
+	if _, err := f.store.ApplyPage(ctx, Page{}, &Commit{Cursor: 150}); err != nil {
+		t.Fatal(err)
+	}
+	set("5 seconds", "10 minutes")
+	heartbeat(150)
+	check("caught up", true)
 }
 
 func TestPGStore_PruneKeepsTheCurrentVersion(t *testing.T) {

@@ -38,6 +38,7 @@ type Domain struct {
 	HighestUsn       int64              `json:"highest_usn"`
 	LastPollAt       pgtype.Timestamptz `json:"last_poll_at"`
 	LastSuccessAt    pgtype.Timestamptz `json:"last_success_at"`
+	ProgressAt       pgtype.Timestamptz `json:"progress_at"`
 }
 
 type Object struct {

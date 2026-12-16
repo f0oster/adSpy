@@ -358,11 +358,45 @@ func TestAPI_Health(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.get("/api/health", &health)
-	if health.Status != "ok" || health.Lag != 150 || health.DomainController != "dc01.example.com" {
-		t.Errorf("after a poll: %+v", health)
+	if health.Status != "syncing" || !health.FirstSync || health.SyncedObjects != 0 ||
+		health.Lag != 150 || health.DomainController != "dc01.example.com" {
+		t.Errorf("after the first poll started: %+v", health)
 	}
 
-	if _, err := f.store.Pool.Exec(ctx, "UPDATE Domains SET last_poll_at = now() - interval '10 minutes'"); err != nil {
+	// The first page of the sync is stored, then the last one.
+	page := poller.Page{Baseline: true, Snapshots: []*snapshot.Snapshot{
+		object(uuid.New(), "CN=alice,DC=example,DC=com", 10, map[string][]string{"cn": {"alice"}}),
+	}}
+	if _, err := f.store.ApplyPage(ctx, page, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.get("/api/health", &health)
+	if health.Status != "syncing" || health.SyncedObjects != 1 {
+		t.Errorf("during the first sync: %+v", health)
+	}
+	if _, err := f.store.ApplyPage(ctx, poller.Page{Baseline: true}, &poller.Commit{Cursor: 150}); err != nil {
+		t.Fatal(err)
+	}
+	health = api.Health{}
+	f.get("/api/health", &health)
+	if health.Status != "ok" || health.Lag != 0 || health.FirstSync || health.SyncedObjects != 0 {
+		t.Errorf("after the first sync: %+v", health)
+	}
+
+	// The same objects are gone through again on another domain controller.
+	if err := f.store.ResetSync(ctx, poller.Identity{DCFQDN: "dc02.example.com", InvocationID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Heartbeat(ctx, 90); err != nil {
+		t.Fatal(err)
+	}
+	f.get("/api/health", &health)
+	if health.Status != "syncing" || health.FirstSync || health.SyncedObjects != 0 {
+		t.Errorf("during a resync: %+v", health)
+	}
+
+	if _, err := f.store.Pool.Exec(ctx,
+		"UPDATE Domains SET last_poll_at = now() - interval '10 minutes', progress_at = now() - interval '10 minutes'"); err != nil {
 		t.Fatal(err)
 	}
 	f.get("/api/health", &health)

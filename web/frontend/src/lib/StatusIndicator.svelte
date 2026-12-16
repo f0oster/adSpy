@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount } from 'svelte';
     import { healthMonitor } from './health.svelte';
-    import { formatFullDate, formatRelative } from './utils';
+    import { formatCount, formatFullDate, formatRelative } from './utils';
 
     onMount(() => healthMonitor.watch());
 
@@ -29,6 +29,13 @@
         }
         if (health.status === 'stale') {
             return { level: 'problem', text: `Poller silent, last seen ${polled}`, detail };
+        }
+        if (health.status === 'stalled') {
+            return { level: 'problem', text: 'Poller stalled', detail };
+        }
+        if (health.status === 'syncing') {
+            const name = health.first_sync ? 'Initial sync' : 'Full sync';
+            return { level: 'busy', text: `${name} running, ${formatCount(health.synced_objects, 'object')} so far`, detail };
         }
         if (health.lag > 0) {
             return { level: 'busy', text: `Catching up, polled ${polled}`, detail };

@@ -241,6 +241,11 @@ export function isUnsetTimestamp(value: string): boolean {
   return value.startsWith('1601-01-01T');
 }
 
+/** A number of things in words: "1 object", "12,400 objects". */
+export function formatCount(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
+}
+
 export function formatFullDate(dateStr: string | undefined): string {
   if (!dateStr) return '';
   return new Date(dateStr).toLocaleString();

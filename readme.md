@@ -131,11 +131,17 @@ docker compose -f docker/docker-compose.yml run --rm --no-deps poller -check-del
 
 The web server answers `GET /healthz` with 200 when it can reach the database, for container and load balancer checks. `GET /api/health` reports when the poller last ran and how far behind it is.
 
+The web UI shows the same in its top bar, with a banner when there is something to know:
+
+- **Initial sync running**, with the number of objects received so far. Changes are recorded once it has finished. The same is shown for the full sync after a change or restore of the domain controller.
+- **Poller stalled**: the poller reaches the domain controller but has stored nothing for longer than `STALE_AFTER` although there is something to record, or the domain controller reports a lower USN than adSpy has already processed. The second can happen after a domain controller was rolled back in an unsupported way.
+- **Poller silent**: nothing has been heard from the poller for longer than `STALE_AFTER`.
+
 ### Upgrading
 
 There are no database migrations yet. After pulling a change to `database/schema.sql`, run the poller once with `-reset-db`. This deletes the recorded history.
 
-The change that added deletion tracking altered the schema, so a database created before it needs this.
+The changes that added deletion tracking and the stalled status altered the schema, so a database created before them needs this.
 
 ### LDAP authentication
 
