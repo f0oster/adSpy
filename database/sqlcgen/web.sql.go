@@ -525,24 +525,26 @@ SELECT v.version_id, v.object_id, o.distinguishedName, o.object_type, o.deleted_
        ), '{}')::text[] AS attributes
 FROM ObjectVersions v
 JOIN Objects o ON o.object_id = v.object_id
-WHERE ($1::text = '' OR o.object_type = $1)
-  AND (v.change_type = $2::text
-       OR ($2::text = '' AND v.change_type <> 'baseline'))
-  AND ($3::text = '' OR o.distinguishedName ILIKE '%' || $3 || '%' ESCAPE '\')
-  AND ($4::timestamptz IS NULL OR v.observed_at >= $4)
-  AND ($5::timestamptz IS NULL OR v.observed_at < $5)
-  AND ($6::text = '' OR EXISTS (
+WHERE ($1::bigint IS NULL OR v.version_id < $1)
+  AND ($2::text = '' OR o.object_type = $2)
+  AND (v.change_type = $3::text
+       OR ($3::text = '' AND v.change_type <> 'baseline'))
+  AND ($4::text = '' OR o.distinguishedName ILIKE '%' || $4 || '%' ESCAPE '\')
+  AND ($5::timestamptz IS NULL OR v.observed_at >= $5)
+  AND ($6::timestamptz IS NULL OR v.observed_at < $6)
+  AND ($7::text = '' OR EXISTS (
            SELECT 1
            FROM AttributeChanges ac
            JOIN AttributeSchemas s ON s.object_guid = ac.attribute_schema_id
            WHERE ac.version_id = v.version_id
-             AND lower(s.ldap_display_name) = lower($6)
+             AND lower(s.ldap_display_name) = lower($7)
        ))
 ORDER BY v.version_id DESC
-LIMIT $8 OFFSET $7
+LIMIT $9 OFFSET $8
 `
 
 type ListRecentChangesParams struct {
+	Before     pgtype.Int8        `json:"before"`
 	ObjectType string             `json:"object_type"`
 	ChangeType string             `json:"change_type"`
 	Search     string             `json:"search"`
@@ -568,9 +570,11 @@ type ListRecentChangesRow struct {
 
 // The change feed: versions across all objects, newest first. Baseline
 // versions are left out unless they are asked for, because the first sync
-// records one for every object in the directory.
+// records one for every object in the directory. "before" continues from a
+// change already fetched; unlike an offset, it is not moved by new changes.
 func (q *Queries) ListRecentChanges(ctx context.Context, arg ListRecentChangesParams) ([]ListRecentChangesRow, error) {
 	rows, err := q.db.Query(ctx, listRecentChanges,
+		arg.Before,
 		arg.ObjectType,
 		arg.ChangeType,
 		arg.Search,

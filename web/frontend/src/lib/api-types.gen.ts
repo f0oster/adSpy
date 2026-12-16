@@ -100,7 +100,10 @@ export interface FeedItem {
 }
 
 export interface Health {
-  status: 'ok' | 'stale' | 'unknown';
+  status: 'unknown' | 'syncing' | 'ok' | 'stalled' | 'stale';
+  stalled_reason?: 'no_progress' | 'usn_behind';
+  first_sync: boolean;
+  synced_objects: number;
   domain_name?: string;
   domain_controller?: string;
   last_poll_at?: string;

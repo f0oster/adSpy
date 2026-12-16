@@ -197,6 +197,69 @@ func TestPGStore_ResetSyncClearsCursorAndObjectUSNs(t *testing.T) {
 	}
 }
 
+func TestPGStore_RemembersNamingContexts(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+
+	check := func(want ...string) {
+		t.Helper()
+		state, err := f.store.SyncState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(state.NamingContexts, want) {
+			t.Errorf("naming contexts = %v, want %v", state.NamingContexts, want)
+		}
+	}
+
+	check()
+	for _, contexts := range [][]string{{"DC=a", "DC=b"}, {"DC=b"}} {
+		if _, err := f.store.ApplyPage(ctx, Page{}, &Commit{Cursor: 5, NamingContexts: contexts}); err != nil {
+			t.Fatal(err)
+		}
+		check(contexts...)
+	}
+	// Only the commit at the end of a cycle changes them.
+	f.apply(t, Page{})
+	check("DC=b")
+
+	if err := f.store.ResetSync(ctx, Identity{DCFQDN: "dc02.example.com", InvocationID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+// After the base DN is widened, the same objects are found under another
+// search base. They must still be checked for deletion.
+func TestPGStore_WidenedBaseDNKeepsObjectsInTheSweep(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	gone, other := uuid.New(), uuid.New()
+
+	narrow := snap(gone, 10, map[string][]string{"cn": {"alice"}})
+	narrow.NamingContext = "OU=Staff,DC=example,DC=com"
+	f.apply(t, Page{Baseline: true, Snapshots: []*snapshot.Snapshot{narrow}})
+
+	// Unchanged, so only the search base differs.
+	wide := snap(gone, 10, map[string][]string{"cn": {"alice"}})
+	wide.NamingContext = "DC=example,DC=com"
+	kept := snap(other, 11, map[string][]string{"cn": {"bob"}})
+	kept.NamingContext = "DC=example,DC=com"
+	f.apply(t, Page{Baseline: true, Snapshots: []*snapshot.Snapshot{wide, kept}})
+
+	if got := f.changeTypes(t, gone); !slices.Equal(got, []string{"baseline"}) {
+		t.Errorf("change types after widening = %v, want [baseline]", got)
+	}
+	result, err := f.store.MarkMissingDeleted(ctx,
+		map[string]Present{"DC=example,DC=com": {GUIDs: []uuid.UUID{other}}}, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 1 {
+		t.Errorf("marked %d objects deleted, want 1", result.Deleted)
+	}
+}
+
 func (f *storeFixture) apply(t *testing.T, page Page) {
 	t.Helper()
 	if failed, err := f.store.ApplyPage(context.Background(), page, nil); err != nil || failed != 0 {
@@ -417,6 +480,68 @@ func TestPGStore_HeartbeatMarksSuccessOnlyWhenCaughtUp(t *testing.T) {
 	if _, succeeded := state(); !succeeded {
 		t.Error("an idle cycle should count as caught up")
 	}
+
+	// A lower USN than was already processed is not.
+	if _, err := f.pool.Exec(ctx, "UPDATE Domains SET last_success_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Heartbeat(ctx, 90); err != nil {
+		t.Fatal(err)
+	}
+	if _, succeeded := state(); succeeded {
+		t.Error("a USN that went backwards should not count as caught up")
+	}
+}
+
+func TestPGStore_Progress(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	heartbeat := func(highest int64) {
+		t.Helper()
+		if err := f.store.Heartbeat(ctx, highest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(polled, progress string) {
+		t.Helper()
+		if _, err := f.pool.Exec(ctx, "UPDATE Domains SET last_poll_at = now() - $1::interval, progress_at = now() - $2::interval",
+			polled, progress); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string, want bool) {
+		t.Helper()
+		var recent bool
+		if err := f.pool.QueryRow(ctx, "SELECT progress_at > now() - interval '1 minute' FROM Domains").Scan(&recent); err != nil {
+			t.Fatal(err)
+		}
+		if recent != want {
+			t.Errorf("%s: progress is recent = %v, want %v", when, recent, want)
+		}
+	}
+
+	heartbeat(150)
+	check("first contact", true)
+
+	set("5 seconds", "10 minutes")
+	heartbeat(150)
+	check("reached again with nothing stored", false)
+
+	if _, err := f.store.ApplyPage(ctx, Page{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("page stored", true)
+
+	set("10 minutes", "10 minutes")
+	heartbeat(150)
+	check("first contact after a silence", true)
+
+	if _, err := f.store.ApplyPage(ctx, Page{}, &Commit{Cursor: 150}); err != nil {
+		t.Fatal(err)
+	}
+	set("5 seconds", "10 minutes")
+	heartbeat(150)
+	check("caught up", true)
 }
 
 func TestPGStore_PruneKeepsTheCurrentVersion(t *testing.T) {

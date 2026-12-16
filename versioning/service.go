@@ -25,10 +25,11 @@ const ModifiedBySystem = "system"
 
 // Change types recorded on a version.
 const (
-	// ChangeBaseline is the first sight of an object during a full sync: it
-	// already existed, and this is the state it was found in.
+	// ChangeBaseline is the first sight of an object while its naming
+	// context is read in full: it already existed, and this is the state it
+	// was found in.
 	ChangeBaseline = "baseline"
-	// ChangeCreated is the first sight of an object after the full sync.
+	// ChangeCreated is the first sight of an object after that.
 	ChangeCreated = "created"
 	// ChangeModified is a new state of a known object.
 	ChangeModified = "modified"
@@ -54,8 +55,9 @@ func NewService(domainID uuid.UUID, schemaRegistry *schema.SchemaRegistry) *Serv
 
 // Options describe the sync a batch of snapshots belongs to.
 type Options struct {
-	// Baseline is set during a full sync. Objects seen for the first time
-	// are then recorded as existing state, not as creations.
+	// Baseline is set while a naming context is read in full. Objects seen
+	// for the first time are then recorded as existing state, not as
+	// creations.
 	Baseline bool
 	// InvocationID identifies the domain controller the USNs came from.
 	InvocationID uuid.UUID
@@ -114,6 +116,17 @@ func (s *Service) processSnapshot(ctx context.Context, q *sqlcgen.Queries, snap 
 	}
 	if err != nil {
 		return fmt.Errorf("failed to load object: %w", err)
+	}
+
+	// The same object is found under another search base after the base DN is
+	// changed. The check for missing objects goes by the one recorded here.
+	if snap.NamingContext != "" && snap.NamingContext != state.NamingContext {
+		if err := q.UpdateObjectNamingContext(ctx, sqlcgen.UpdateObjectNamingContextParams{
+			ObjectID:      pgUUID(snap.ObjectGUID),
+			NamingContext: snap.NamingContext,
+		}); err != nil {
+			return fmt.Errorf("failed to update naming context: %w", err)
+		}
 	}
 
 	// This exact state has been applied before, for example when a sync is

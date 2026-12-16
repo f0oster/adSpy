@@ -43,6 +43,9 @@ type ADSpyConfiguration struct {
 	// StaleAfter is how long the web UI waits without a poll before it
 	// warns that the data may be out of date.
 	StaleAfter time.Duration // STALE_AFTER, defaults to 2m
+	// WebListenAddr is the address the web server listens on. The web UI has
+	// no login, so by default only this machine can reach it.
+	WebListenAddr string // WEB_LISTEN_ADDR, defaults to 127.0.0.1:8080
 	// AttributeExclude lists attributes to leave out of snapshots and diffs.
 	// Optional; nothing is excluded by default.
 	AttributeExclude []string
@@ -88,6 +91,7 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 		RetentionDays:         intEnv("RETENTION_DAYS", 0),
 		DeletionSweepInterval: durationOrOffEnv("DELETION_SWEEP_INTERVAL", 15*time.Minute),
 		StaleAfter:            durationEnv("STALE_AFTER", 2*time.Minute),
+		WebListenAddr:         stringEnv("WEB_LISTEN_ADDR", "127.0.0.1:8080"),
 	}
 }
 
@@ -95,6 +99,13 @@ func LoadEnvConfig(configName string) ADSpyConfiguration {
 func (c ADSpyConfiguration) SetupLogging() {
 	handler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: c.LogLevel})
 	slog.SetDefault(slog.New(handler))
+}
+
+func stringEnv(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
 }
 
 // listEnv reads a comma-separated list, dropping empty items.

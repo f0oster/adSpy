@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearSyncedNamingContexts = `-- name: ClearSyncedNamingContexts :exec
+DELETE FROM SyncedNamingContexts
+WHERE domain_id = $1
+`
+
+func (q *Queries) ClearSyncedNamingContexts(ctx context.Context, domainID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearSyncedNamingContexts, domainID)
+	return err
+}
+
 const getDomainSyncState = `-- name: GetDomainSyncState :one
 SELECT domain_controller, dc_invocation_id, last_processed_usn
 FROM Domains
@@ -32,7 +42,11 @@ func (q *Queries) GetDomainSyncState(ctx context.Context, domainID pgtype.UUID) 
 
 const getPollerHealth = `-- name: GetPollerHealth :one
 SELECT d.domain_name, d.domain_controller, d.last_processed_usn, d.highest_usn,
-       d.last_poll_at, d.last_success_at,
+       d.last_poll_at, d.last_success_at, d.progress_at,
+       (CASE WHEN d.last_processed_usn = 0 THEN
+           (SELECT count(*) FROM Objects o
+            WHERE o.domain_id = d.domain_id AND o.last_processed_usn IS NOT NULL)
+       ELSE 0 END)::bigint AS synced_objects,
        (SELECT count(*) FROM PollFailures f
         WHERE f.domain_id = d.domain_id AND f.occurred_at > now() - interval '24 hours') AS recent_failures
 FROM Domains d
@@ -47,11 +61,15 @@ type GetPollerHealthRow struct {
 	HighestUsn       int64              `json:"highest_usn"`
 	LastPollAt       pgtype.Timestamptz `json:"last_poll_at"`
 	LastSuccessAt    pgtype.Timestamptz `json:"last_success_at"`
+	ProgressAt       pgtype.Timestamptz `json:"progress_at"`
+	SyncedObjects    int64              `json:"synced_objects"`
 	RecentFailures   int64              `json:"recent_failures"`
 }
 
 // The most recently polled domain, with the number of objects that failed
-// to process in the last 24 hours.
+// to process in the last 24 hours. While a full sync runs, the cursor is 0
+// and synced_objects counts the objects it has been through: their USNs are
+// cleared when it starts.
 func (q *Queries) GetPollerHealth(ctx context.Context) (GetPollerHealthRow, error) {
 	row := q.db.QueryRow(ctx, getPollerHealth)
 	var i GetPollerHealthRow
@@ -62,6 +80,8 @@ func (q *Queries) GetPollerHealth(ctx context.Context) (GetPollerHealthRow, erro
 		&i.HighestUsn,
 		&i.LastPollAt,
 		&i.LastSuccessAt,
+		&i.ProgressAt,
+		&i.SyncedObjects,
 		&i.RecentFailures,
 	)
 	return i, err
@@ -117,13 +137,61 @@ func (q *Queries) InsertPollGap(ctx context.Context, arg InsertPollGapParams) (i
 	return result.RowsAffected(), nil
 }
 
+const insertSyncedNamingContexts = `-- name: InsertSyncedNamingContexts :exec
+INSERT INTO SyncedNamingContexts (domain_id, naming_context)
+SELECT $1::uuid, unnest($2::text[])
+`
+
+type InsertSyncedNamingContextsParams struct {
+	DomainID       pgtype.UUID `json:"domain_id"`
+	NamingContexts []string    `json:"naming_contexts"`
+}
+
+func (q *Queries) InsertSyncedNamingContexts(ctx context.Context, arg InsertSyncedNamingContextsParams) error {
+	_, err := q.db.Exec(ctx, insertSyncedNamingContexts, arg.DomainID, arg.NamingContexts)
+	return err
+}
+
+const listSyncedNamingContexts = `-- name: ListSyncedNamingContexts :many
+SELECT naming_context
+FROM SyncedNamingContexts
+WHERE domain_id = $1
+ORDER BY naming_context
+`
+
+func (q *Queries) ListSyncedNamingContexts(ctx context.Context, domainID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSyncedNamingContexts, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var naming_context string
+		if err := rows.Scan(&naming_context); err != nil {
+			return nil, err
+		}
+		items = append(items, naming_context)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordHeartbeat = `-- name: RecordHeartbeat :exec
 UPDATE Domains
 SET highest_usn = $1,
     last_poll_at = now(),
     last_success_at = CASE
-        WHEN $1 <= last_processed_usn THEN now()
+        WHEN $1 = last_processed_usn THEN now()
         ELSE last_success_at
+    END,
+    progress_at = CASE
+        WHEN $1 = last_processed_usn THEN now()
+        WHEN progress_at IS NULL OR last_poll_at IS NULL
+          OR last_poll_at < now() - interval '2 minutes' THEN now()
+        ELSE progress_at
     END
 WHERE domain_id = $2
 `
@@ -134,9 +202,25 @@ type RecordHeartbeatParams struct {
 }
 
 // Records that the domain controller was reached. If there is nothing new to
-// process, the poller is also caught up.
+// process, the poller is also caught up. A highest USN below the processed
+// one is neither: the domain controller has lost changes adSpy has seen.
+//
+// After a silence, such as a restart, the time without progress is counted
+// from now, so that the poller gets a chance to catch up.
 func (q *Queries) RecordHeartbeat(ctx context.Context, arg RecordHeartbeatParams) error {
 	_, err := q.db.Exec(ctx, recordHeartbeat, arg.HighestUsn, arg.DomainID)
+	return err
+}
+
+const recordProgress = `-- name: RecordProgress :exec
+UPDATE Domains
+SET progress_at = now()
+WHERE domain_id = $1
+`
+
+// Records that a page of objects was stored.
+func (q *Queries) RecordProgress(ctx context.Context, domainID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, recordProgress, domainID)
 	return err
 }
 

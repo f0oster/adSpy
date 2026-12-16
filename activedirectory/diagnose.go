@@ -15,8 +15,8 @@ import (
 const deletedObjectsWKGUID = "18E2EA80684F11D2B9AA00C04F79F805"
 
 // DiagnoseDeletedObjects reports, in plain text, whether the account can see
-// deleted objects in baseDN, trying each way of looking for them. It only
-// reads from the directory.
+// deleted objects, trying each way of looking for them. baseDN is where the
+// poller searches. It only reads from the directory.
 func (ad *ActiveDirectoryInstance) DiagnoseDeletedObjects(w io.Writer, baseDN, account string) {
 	showDeleted := func() []ldap.Control { return []ldap.Control{ldap.NewControlMicrosoftShowDeleted()} }
 
@@ -47,7 +47,11 @@ func (ad *ActiveDirectoryInstance) DiagnoseDeletedObjects(w io.Writer, baseDN, a
 		}
 	}
 
-	container := fmt.Sprintf("<WKGUID=%s,%s>", deletedObjectsWKGUID, baseDN)
+	container := ad.deletedObjectsDN()
+	if !ad.BaseDNIsDomain() {
+		fmt.Fprintf(w, "%s is only part of the domain %s. The Deleted Objects container is outside it,\n"+
+			"so checks 3 and 4 are expected to find nothing.\n", baseDN, ad.RootDSE.DefaultNamingContext)
+	}
 
 	try("1. The Deleted Objects container itself", container, ldap.ScopeBaseObject, "(objectClass=*)", showDeleted())
 	try("2. Objects directly inside the Deleted Objects container", container, ldap.ScopeSingleLevel, "(objectClass=*)", showDeleted())
@@ -104,7 +108,7 @@ func (ad *ActiveDirectoryInstance) diagnoseContainerAccess(w io.Writer, containe
 	if i := strings.LastIndex(name, "\\"); i >= 0 {
 		name = name[i+1:]
 	}
-	user, err := base(ad.BaseDn, fmt.Sprintf("(|(sAMAccountName=%s)(userPrincipalName=%s))", ldap.EscapeFilter(name), ldap.EscapeFilter(account)),
+	user, err := base(ad.RootDSE.DefaultNamingContext, fmt.Sprintf("(|(sAMAccountName=%s)(userPrincipalName=%s))", ldap.EscapeFilter(name), ldap.EscapeFilter(account)),
 		ldap.ScopeWholeSubtree, []string{"objectSid"})
 	if err != nil {
 		fmt.Fprintf(w, "  could not find the account in the directory: %v\n", err)
@@ -158,12 +162,34 @@ func (ad *ActiveDirectoryInstance) diagnoseContainerAccess(w io.Writer, containe
 	}
 }
 
-// CanReadDeletedObjects reports whether the account can read the Deleted
-// Objects container of baseDN. Without that, deleted objects are invisible
-// to it and a poll never shows a deletion.
-func (ad *ActiveDirectoryInstance) CanReadDeletedObjects(baseDN string) (bool, error) {
+// deletedObjectsDN names the domain's Deleted Objects container. The
+// container is found through the head of the domain partition, not through
+// the configured base DN, which may be an OU.
+func (ad *ActiveDirectoryInstance) deletedObjectsDN() string {
+	return fmt.Sprintf("<WKGUID=%s,%s>", deletedObjectsWKGUID, ad.RootDSE.DefaultNamingContext)
+}
+
+// BaseDNIsDomain reports whether LDAP_BASEDN is the domain the domain
+// controller reported, ignoring differences in case and spacing. Otherwise
+// the Deleted Objects container is outside what is polled.
+func (ad *ActiveDirectoryInstance) BaseDNIsDomain() bool {
+	base, err := ldap.ParseDN(ad.BaseDn)
+	if err != nil {
+		return false
+	}
+	domain, err := ldap.ParseDN(ad.RootDSE.DefaultNamingContext)
+	if err != nil {
+		return false
+	}
+	return base.EqualFold(domain)
+}
+
+// CanReadDeletedObjects reports whether the account can read the domain's
+// Deleted Objects container. Without that, deleted objects are invisible to
+// it and a poll never shows a deletion.
+func (ad *ActiveDirectoryInstance) CanReadDeletedObjects() (bool, error) {
 	res, err := ad.client.Search(ldap.NewSearchRequest(
-		fmt.Sprintf("<WKGUID=%s,%s>", deletedObjectsWKGUID, baseDN),
+		ad.deletedObjectsDN(),
 		ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false,
 		"(objectClass=*)", []string{"isDeleted"},
 		[]ldap.Control{ldap.NewControlMicrosoftShowDeleted()},

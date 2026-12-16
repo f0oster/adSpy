@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -18,7 +19,7 @@ import (
 )
 
 func main() {
-	resetDB := flag.Bool("reset-db", false, "Reset database on startup (drops and recreates)")
+	resetDB := flag.Bool("reset-db", false, "Drop and recreate the database named in DB_ADSPY_DSN on startup. Deletes the recorded history.")
 	checkDeleted := flag.Bool("check-deleted", false,
 		"Report whether deleted objects are visible to the service account, then exit. Reads from the directory only.")
 	flag.Parse()
@@ -51,7 +52,9 @@ func main() {
 
 func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error {
 	if resetDB {
-		database.ResetDatabase(ctx, cfg.ManagementDsn, cfg.AdSpyDsn)
+		if err := database.ResetDatabase(ctx, cfg.ManagementDsn, cfg.AdSpyDsn); err != nil {
+			return fmt.Errorf("resetting the database: %w", err)
+		}
 	}
 	db := database.NewDatabase(cfg.AdSpyDsn, cfg.ManagementDsn)
 	if err := db.Connect(ctx); err != nil {
@@ -107,9 +110,19 @@ func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error
 	slog.Info("adSpy poller initialized - monitoring AD for changes",
 		"domain_controller", ad.DomainControllerFQDN, "naming_contexts", source.NamingContexts, "interval", cfg.PollInterval)
 
-	// Without read access to Deleted Objects a poll never shows a deletion,
-	// and nothing in the directory says so. Say it here.
-	if ok, err := ad.CanReadDeletedObjects(ad.BaseDn); err != nil {
+	// Without sight of the Deleted Objects container a poll never shows a
+	// deletion, and nothing in the directory says so. Say it here.
+	if !ad.BaseDNIsDomain() {
+		if cfg.DeletionSweepInterval <= 0 {
+			slog.Warn("LDAP_BASEDN is not the domain reported by the domain controller, so the Deleted Objects container is not polled. The periodic "+
+				"check for missing objects is turned off (DELETION_SWEEP_INTERVAL=0), so deletions are not recorded at all.",
+				"base_dn", ad.BaseDn, "domain", ad.RootDSE.DefaultNamingContext)
+		} else {
+			slog.Info("LDAP_BASEDN is not the domain reported by the domain controller, so the Deleted Objects container is not polled. Deletions are "+
+				"only noticed by the periodic check for missing objects.",
+				"base_dn", ad.BaseDn, "domain", ad.RootDSE.DefaultNamingContext, "check_interval", cfg.DeletionSweepInterval)
+		}
+	} else if ok, err := ad.CanReadDeletedObjects(); err != nil {
 		slog.Warn("could not check access to the Deleted Objects container", "error", err)
 	} else if !ok && cfg.DeletionSweepInterval <= 0 {
 		slog.Warn("the service account cannot read the Deleted Objects container and the periodic check for missing objects "+

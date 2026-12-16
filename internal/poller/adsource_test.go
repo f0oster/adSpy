@@ -5,7 +5,25 @@ import (
 	"testing"
 
 	"f0oster/adspy/activedirectory"
+
+	"github.com/go-ldap/ldap/v3"
 )
+
+func TestCountAttributeDefinitions(t *testing.T) {
+	entry := func(cn string, classes ...string) *ldap.Entry {
+		return ldap.NewEntry("CN="+cn+",DC=example,DC=com", map[string][]string{"objectClass": classes})
+	}
+	head := entry("Schema", "top", "dMD")
+	class := entry("User", "top", "classSchema")
+	attribute := entry("Logon-Count", "top", "attributeSchema")
+
+	if got := countAttributeDefinitions([]*ldap.Entry{head, class}); got != 0 {
+		t.Errorf("partition head and a class: got %d, want 0", got)
+	}
+	if got := countAttributeDefinitions([]*ldap.Entry{head, attribute, class, attribute}); got != 2 {
+		t.Errorf("two attributes among others: got %d, want 2", got)
+	}
+}
 
 func TestSelectNamingContexts(t *testing.T) {
 	rootDSE := activedirectory.RootDSE{

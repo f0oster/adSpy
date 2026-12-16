@@ -4,7 +4,7 @@
 # The build context is the repository root:
 #   docker compose -f docker/docker-compose.yml build
 
-ARG GO_VERSION=1.27
+ARG GO_VERSION=1.27.5
 
 # Svelte frontend, embedded into the web server binary below.
 FROM oven/bun:1 AS frontend
@@ -37,5 +37,7 @@ ENTRYPOINT ["adspy-poller"]
 
 FROM runtime AS web
 COPY --from=build /out/adspy-web /usr/local/bin/adspy-web
+# Listen on every interface of the container, so that its port can be published.
+ENV WEB_LISTEN_ADDR=:8080
 EXPOSE 8080
 ENTRYPOINT ["adspy-web"]

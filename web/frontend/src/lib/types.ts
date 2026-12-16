@@ -44,6 +44,8 @@ export interface FetchChangesParams {
   /** RFC 3339 times. */
   since?: string;
   until?: string;
+  /** Only changes older than this version. */
+  before?: number;
   limit?: number;
   offset?: number;
 }

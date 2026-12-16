@@ -1,6 +1,8 @@
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
     import { fetchChanges, fetchChangedAttributes, fetchObjectTypes } from './api';
+    import { fetchNewer } from './feed';
+    import { healthMonitor } from './health.svelte';
     import type { FeedItem } from './types';
     import {
         extractName, extractType, formatTime, formatDay, formatRelative, formatFullDate, getErrorMessage,
@@ -10,6 +12,9 @@
 
     const PAGE_SIZE = 50;
     const REFRESH_MS = 15_000;
+    // How far a refresh goes back to reach the changes already shown. Past
+    // this, the feed starts again from the newest changes.
+    const MAX_REFRESH_PAGES = 10;
 
     let items: FeedItem[] = $state([]);
     let hasMore = $state(false);
@@ -34,6 +39,7 @@
 
     // Guards against an older, slower request overwriting a newer one.
     let requestId = 0;
+    let refreshing = false;
     let typingTimeout: ReturnType<typeof setTimeout> | undefined;
 
     function currentQuery(): Record<string, string> {
@@ -131,16 +137,14 @@
     }
 
     async function loadMore() {
-        if (loadingMore) return;
+        const oldest = items.at(-1);
+        if (loadingMore || !oldest) return;
         const id = requestId;
         loadingMore = true;
         try {
-            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, offset: items.length });
+            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, before: oldest.version_id });
             if (id !== requestId) return;
-            // New changes may have arrived since the first page, shifting
-            // the offsets; skip anything already shown.
-            const shown = new Set(items.map((item) => item.version_id));
-            items = [...items, ...feed.items.filter((item) => !shown.has(item.version_id))];
+            items = [...items, ...feed.items];
             hasMore = feed.has_more;
         } catch (e) {
             error = getErrorMessage(e);
@@ -151,17 +155,33 @@
 
     /** Adds changes recorded since the feed was loaded to the top. */
     async function refresh() {
-        if (loading || loadingMore || document.hidden) return;
+        if (loading || loadingMore || refreshing || document.hidden) return;
         const id = requestId;
+        const params = requestParams();
+        refreshing = true;
         try {
-            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, offset: 0 });
+            const newer = await fetchNewer(
+                (offset) => fetchChanges({ ...params, limit: PAGE_SIZE, offset }),
+                items[0]?.version_id ?? 0,
+                // An empty feed has nothing to reach: the first page will do.
+                items.length > 0 ? MAX_REFRESH_PAGES : 1
+            );
             if (id !== requestId) return;
-            const shown = new Set(items.map((item) => item.version_id));
-            const fresh = feed.items.filter((item) => !shown.has(item.version_id));
-            if (fresh.length > 0) items = [...fresh, ...items];
+            if (newer.complete) {
+                if (newer.items.length > 0) items = [...newer.items, ...items];
+            } else {
+                // Too many to catch up with. Keeping the older ones would
+                // leave a hole, so "Show older changes" leads to them. An
+                // older page still on its way no longer fits the list.
+                requestId++;
+                items = newer.items;
+                hasMore = true;
+            }
             now = Date.now();
         } catch {
             // The health banner reports a server that cannot be reached.
+        } finally {
+            refreshing = false;
         }
     }
 
@@ -267,7 +287,11 @@
             <button class="link-btn" onclick={clearFilters}>Clear filters</button>
         {:else}
             <strong>No changes have been recorded yet</strong>
-            Changes appear here once the poller has seen them.
+            {#if healthMonitor.health?.status === 'syncing' && healthMonitor.health.first_sync}
+                The initial sync is still running. Changes appear here once it has finished.
+            {:else}
+                Changes appear here once the poller has seen them.
+            {/if}
         {/if}
     </div>
 {:else}

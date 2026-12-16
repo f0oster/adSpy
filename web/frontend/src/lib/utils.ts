@@ -80,9 +80,12 @@ export function formatWhen(dateStr: string | undefined, now: number = Date.now()
 // Attributes the directory maintains itself. They change with nearly every
 // version, so the UI keeps them out of the way. They are still recorded.
 const TECHNICAL_ATTRIBUTES = new Set(
-  ['uSNChanged', 'uSNCreated', 'whenChanged', 'dSCorePropagationData', 'replPropertyMetaData'].map((name) =>
-    name.toLowerCase()
-  )
+  [
+    'uSNChanged', 'uSNCreated', 'whenChanged', 'dSCorePropagationData', 'replPropertyMetaData',
+    // On the head of each partition: replication state, and a signature that
+    // is updated by each backup of a domain controller.
+    'replUpToDateVector', 'repsFrom', 'repsTo', 'dSASignature',
+  ].map((name) => name.toLowerCase())
 );
 
 export function isTechnicalAttribute(name: string): boolean {
@@ -239,6 +242,11 @@ export function isTimestamp(value: string): boolean {
  */
 export function isUnsetTimestamp(value: string): boolean {
   return value.startsWith('1601-01-01T');
+}
+
+/** A number of things in words: "1 object", "12,400 objects". */
+export function formatCount(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 export function formatFullDate(dateStr: string | undefined): string {

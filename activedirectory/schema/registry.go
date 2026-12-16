@@ -72,6 +72,10 @@ func (r *SchemaRegistry) GetAllSchemas() []*AttributeSchema {
 	return schemas
 }
 
+// registerSchemaSyntax maps every attribute syntax Active Directory has. The
+// set is fixed: a schema can add attributes, but not syntaxes. See MS-ADTS,
+// "LDAP Representations":
+// https://learn.microsoft.com/openspecs/windows_protocols/ms-adts/7cda533e-d7a4-4aec-a517-91d02ff4a1aa
 func (r *SchemaRegistry) registerSchemaSyntax() {
 	// Boolean
 	r.Register("2.5.5.8", "1", reflect.TypeOf(true), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Boolean")
@@ -93,6 +97,7 @@ func (r *SchemaRegistry) registerSchemaSyntax() {
 	r.Register("2.5.5.5", "22", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "IA5 String")
 	r.Register("2.5.5.6", "18", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Numeric String")
 	r.Register("2.5.5.2", "6", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Object Identifier")
+	r.Register("2.5.5.3", "27", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Case-Sensitive String")
 	r.Register("2.5.5.4", "20", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Teletex String")
 	r.Register("2.5.5.12", "64", reflect.TypeOf(""), transformers.SimpleStringFormatter{}, transformers.SimpleStringFormatter{}, "Unicode String")
 
@@ -109,7 +114,6 @@ func (r *SchemaRegistry) registerSchemaSyntax() {
 	// Security descriptor and SID
 	r.Register("2.5.5.15", "66", reflect.TypeOf(&gontsd.SecurityDescriptor{}), transformers.NTSecurityDescriptorFormatter{}, transformers.NTSecurityDescriptorFormatter{}, "NT-Sec-Desc")
 	r.Register("2.5.5.17", "4", reflect.TypeOf(""), transformers.SIDFormatter{}, transformers.SIDFormatter{}, "SID")
-
 }
 
 // filetimeAttributes are the Large Integer attributes that hold a point in
@@ -173,11 +177,9 @@ func (r *SchemaRegistry) registerAttributeOverrides() {
 		Interpreter: transformers.ADGuidFormatter{},
 		Normalizer:  transformers.ADGuidFormatter{},
 	})
-
 }
 
 func (r *SchemaRegistry) init() {
-	// See MS documentation: https://learn.microsoft.com/en-us/windows/win32/adschema/syntaxes
 	r.registerSchemaSyntax()
 	r.registerAttributeOverrides()
 }

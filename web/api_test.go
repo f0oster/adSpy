@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -266,6 +267,17 @@ func TestAPI_ChangeFeed(t *testing.T) {
 	}
 	check("?limit=2&offset=2", "created")
 
+	// Continuing from a change is not affected by what was recorded after it.
+	newest, middle := feed.Items[0].VersionID, feed.Items[1].VersionID
+	check(fmt.Sprintf("?before=%d", newest), "modified", "created")
+	check(fmt.Sprintf("?before=%d", middle), "created")
+	if page := check(fmt.Sprintf("?limit=1&before=%d", newest), "modified"); !page.HasMore {
+		t.Error("has_more should be true when an older change was left out")
+	}
+	if code := f.get("/api/changes?before=first", nil); code != http.StatusBadRequest {
+		t.Errorf("malformed version ID: status %d, want 400", code)
+	}
+
 	if code := f.get("/api/changes?change_type=exploded", nil); code != http.StatusBadRequest {
 		t.Errorf("unknown change type: status %d, want 400", code)
 	}
@@ -346,11 +358,45 @@ func TestAPI_Health(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.get("/api/health", &health)
-	if health.Status != "ok" || health.Lag != 150 || health.DomainController != "dc01.example.com" {
-		t.Errorf("after a poll: %+v", health)
+	if health.Status != "syncing" || !health.FirstSync || health.SyncedObjects != 0 ||
+		health.Lag != 150 || health.DomainController != "dc01.example.com" {
+		t.Errorf("after the first poll started: %+v", health)
 	}
 
-	if _, err := f.store.Pool.Exec(ctx, "UPDATE Domains SET last_poll_at = now() - interval '10 minutes'"); err != nil {
+	// The first page of the sync is stored, then the last one.
+	page := poller.Page{Baseline: true, Snapshots: []*snapshot.Snapshot{
+		object(uuid.New(), "CN=alice,DC=example,DC=com", 10, map[string][]string{"cn": {"alice"}}),
+	}}
+	if _, err := f.store.ApplyPage(ctx, page, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.get("/api/health", &health)
+	if health.Status != "syncing" || health.SyncedObjects != 1 {
+		t.Errorf("during the first sync: %+v", health)
+	}
+	if _, err := f.store.ApplyPage(ctx, poller.Page{Baseline: true}, &poller.Commit{Cursor: 150}); err != nil {
+		t.Fatal(err)
+	}
+	health = api.Health{}
+	f.get("/api/health", &health)
+	if health.Status != "ok" || health.Lag != 0 || health.FirstSync || health.SyncedObjects != 0 {
+		t.Errorf("after the first sync: %+v", health)
+	}
+
+	// The same objects are gone through again on another domain controller.
+	if err := f.store.ResetSync(ctx, poller.Identity{DCFQDN: "dc02.example.com", InvocationID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Heartbeat(ctx, 90); err != nil {
+		t.Fatal(err)
+	}
+	f.get("/api/health", &health)
+	if health.Status != "syncing" || health.FirstSync || health.SyncedObjects != 0 {
+		t.Errorf("during a resync: %+v", health)
+	}
+
+	if _, err := f.store.Pool.Exec(ctx,
+		"UPDATE Domains SET last_poll_at = now() - interval '10 minutes', progress_at = now() - interval '10 minutes'"); err != nil {
 		t.Fatal(err)
 	}
 	f.get("/api/health", &health)

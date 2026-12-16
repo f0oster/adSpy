@@ -38,6 +38,7 @@ type Domain struct {
 	HighestUsn       int64              `json:"highest_usn"`
 	LastPollAt       pgtype.Timestamptz `json:"last_poll_at"`
 	LastSuccessAt    pgtype.Timestamptz `json:"last_success_at"`
+	ProgressAt       pgtype.Timestamptz `json:"progress_at"`
 }
 
 type Object struct {
@@ -83,4 +84,9 @@ type Pollgap struct {
 	EndedAt        pgtype.Timestamptz `json:"ended_at"`
 	UsnFrom        int64              `json:"usn_from"`
 	UsnTo          int64              `json:"usn_to"`
+}
+
+type Syncednamingcontext struct {
+	DomainID      pgtype.UUID `json:"domain_id"`
+	NamingContext string      `json:"naming_context"`
 }

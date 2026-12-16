@@ -98,9 +98,9 @@ func SelectNamingContexts(baseDN string, rootDSE activedirectory.RootDSE, config
 	return contexts
 }
 
-// searchOrder puts the schema naming context first, so that a new attribute
+// PolledContexts puts the schema naming context first, so that a new attribute
 // is known before the objects that use it are parsed.
-func (s *ADSource) searchOrder() []string {
+func (s *ADSource) PolledContexts() []string {
 	contexts := s.NamingContexts
 	if len(contexts) == 0 {
 		contexts = []string{s.AD.BaseDn}
@@ -123,35 +123,52 @@ func (s *ADSource) isSchemaContext(nc string) bool {
 	return strings.EqualFold(nc, s.AD.RootDSE.SchemaNamingContext)
 }
 
-func (s *ADSource) Changes(ctx context.Context, fromUSN, toUSN int64, handle func(Page) error) error {
-	for _, nc := range s.searchOrder() {
-		found := 0
-		err := s.AD.SearchChanges(nc, fromUSN, toUSN, func(entries []*ldap.Entry) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			found += len(entries)
-			return handle(s.toPage(nc, entries))
-		})
-		if err != nil {
-			return fmt.Errorf("searching %s: %w", nc, err)
+// Changes searches one naming context. After changes to attribute definitions
+// it also reloads the attribute schema.
+func (s *ADSource) Changes(ctx context.Context, namingContext string, fromUSN, toUSN int64, handle func(Page) error) error {
+	definitions := 0
+	err := s.AD.SearchChanges(namingContext, fromUSN, toUSN, func(entries []*ldap.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		definitions += countAttributeDefinitions(entries)
+		return handle(s.toPage(namingContext, entries))
+	})
+	if err != nil {
+		return err
+	}
 
-		// The schema was loaded at startup, so a full sync (fromUSN 1) has
-		// nothing newer to pick up.
-		if s.isSchemaContext(nc) && found > 0 && fromUSN > 1 {
-			slog.Info("schema objects changed, reloading the attribute schema", "objects", found)
-			if err := s.AD.ReloadSchema(); err != nil {
-				return fmt.Errorf("reloading schema: %w", err)
-			}
-			if s.SchemaChanged != nil {
-				if err := s.SchemaChanged(ctx); err != nil {
-					return fmt.Errorf("storing reloaded schema: %w", err)
-				}
+	// The schema was loaded at startup, so a full read (fromUSN 1) has
+	// nothing newer to pick up.
+	if s.isSchemaContext(namingContext) && definitions > 0 && fromUSN > 1 {
+		slog.Info("attribute definitions changed, reloading the attribute schema", "definitions", definitions)
+		if err := s.AD.ReloadSchema(); err != nil {
+			return fmt.Errorf("reloading schema: %w", err)
+		}
+		if s.SchemaChanged != nil {
+			if err := s.SchemaChanged(ctx); err != nil {
+				return fmt.Errorf("storing reloaded schema: %w", err)
 			}
 		}
 	}
 	return nil
+}
+
+// countAttributeDefinitions counts the entries that define an attribute. The
+// schema partition holds other objects too, and its head changes in the
+// normal course of things, for example with each backup of a domain
+// controller. None of those affect how attributes are read.
+func countAttributeDefinitions(entries []*ldap.Entry) int {
+	count := 0
+	for _, entry := range entries {
+		for _, class := range entry.GetAttributeValues("objectClass") {
+			if strings.EqualFold(class, "attributeSchema") {
+				count++
+				break
+			}
+		}
+	}
+	return count
 }
 
 // toPage parses entries and turns them into snapshots. An entry that cannot
@@ -194,7 +211,7 @@ func entryFailure(entry *ldap.Entry, err error) Failure {
 // PresentObjects lists the live objects in each polled naming context.
 func (s *ADSource) PresentObjects(ctx context.Context) (map[string]Present, error) {
 	present := make(map[string]Present)
-	for _, nc := range s.searchOrder() {
+	for _, nc := range s.PolledContexts() {
 		var found Present
 		err := s.AD.ListObjectGUIDs(nc, func(guids []uuid.UUID, unreadable []string) error {
 			if err := ctx.Err(); err != nil {

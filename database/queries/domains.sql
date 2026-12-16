@@ -22,15 +22,45 @@ SET last_processed_usn = sqlc.arg(last_processed_usn),
     last_success_at = now()
 WHERE domain_id = sqlc.arg(domain_id);
 
+-- name: ListSyncedNamingContexts :many
+SELECT naming_context
+FROM SyncedNamingContexts
+WHERE domain_id = $1
+ORDER BY naming_context;
+
+-- name: ClearSyncedNamingContexts :exec
+DELETE FROM SyncedNamingContexts
+WHERE domain_id = $1;
+
+-- name: InsertSyncedNamingContexts :exec
+INSERT INTO SyncedNamingContexts (domain_id, naming_context)
+SELECT sqlc.arg(domain_id)::uuid, unnest(sqlc.arg(naming_contexts)::text[]);
+
+-- name: RecordProgress :exec
+-- Records that a page of objects was stored.
+UPDATE Domains
+SET progress_at = now()
+WHERE domain_id = $1;
+
 -- name: RecordHeartbeat :exec
 -- Records that the domain controller was reached. If there is nothing new to
--- process, the poller is also caught up.
+-- process, the poller is also caught up. A highest USN below the processed
+-- one is neither: the domain controller has lost changes adSpy has seen.
+--
+-- After a silence, such as a restart, the time without progress is counted
+-- from now, so that the poller gets a chance to catch up.
 UPDATE Domains
 SET highest_usn = sqlc.arg(highest_usn),
     last_poll_at = now(),
     last_success_at = CASE
-        WHEN sqlc.arg(highest_usn) <= last_processed_usn THEN now()
+        WHEN sqlc.arg(highest_usn) = last_processed_usn THEN now()
         ELSE last_success_at
+    END,
+    progress_at = CASE
+        WHEN sqlc.arg(highest_usn) = last_processed_usn THEN now()
+        WHEN progress_at IS NULL OR last_poll_at IS NULL
+          OR last_poll_at < now() - interval '2 minutes' THEN now()
+        ELSE progress_at
     END
 WHERE domain_id = sqlc.arg(domain_id);
 
@@ -48,9 +78,15 @@ WHERE d.domain_id = sqlc.arg(domain_id)
 
 -- name: GetPollerHealth :one
 -- The most recently polled domain, with the number of objects that failed
--- to process in the last 24 hours.
+-- to process in the last 24 hours. While a full sync runs, the cursor is 0
+-- and synced_objects counts the objects it has been through: their USNs are
+-- cleared when it starts.
 SELECT d.domain_name, d.domain_controller, d.last_processed_usn, d.highest_usn,
-       d.last_poll_at, d.last_success_at,
+       d.last_poll_at, d.last_success_at, d.progress_at,
+       (CASE WHEN d.last_processed_usn = 0 THEN
+           (SELECT count(*) FROM Objects o
+            WHERE o.domain_id = d.domain_id AND o.last_processed_usn IS NOT NULL)
+       ELSE 0 END)::bigint AS synced_objects,
        (SELECT count(*) FROM PollFailures f
         WHERE f.domain_id = d.domain_id AND f.occurred_at > now() - interval '24 hours') AS recent_failures
 FROM Domains d

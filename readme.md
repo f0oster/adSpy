@@ -29,7 +29,7 @@ The tool monitors Active Directory for object-level changes, snapshots those cha
   - lists such as group members as what was added and removed
   - permissions as the access entries that were added, removed, modified or reordered, with the full list before and after available alongside
   - a first-seen, deleted or restored version with the object's attributes at that point
-- Attributes the directory maintains itself, such as `uSNChanged` and `whenChanged`, are recorded but kept in a collapsed section. Every version can also show all of its attributes, changed or not.
+- Attributes the directory maintains itself, such as `uSNChanged`, `whenChanged` and the replication state of a partition, are recorded but kept in a collapsed section. Every version can also show all of its attributes, changed or not.
 - The top bar shows whether the poller is keeping up. A banner appears when it has stopped, or when objects could not be recorded.
 
 Every page has its own address, so a filtered feed, an object or a single version can be bookmarked or shared. `#/dn/<distinguished name>` goes to an object by name.
@@ -61,7 +61,7 @@ go build -o adspy-web ./cmd/web
 ./adspy-web
 ```
 
-The first time you run the poller, pass `-reset-db` so it creates the `adspy` database and tables. Don't use the flag after that unless you want to start over, as it drops the existing database.
+The first time you run the poller, pass `-reset-db` so it creates the database named in `DB_ADSPY_DSN` and its tables. Don't use the flag after that unless you want to start over, as it drops that database first.
 
 ## Configuration
 
@@ -93,19 +93,23 @@ These settings are optional and shown with their defaults:
 | `POLL_INTERVAL` | `5s` | Delay between poll cycles. |
 | `LDAP_PAGESIZE` | `1000` | Objects fetched and stored per page. |
 | `POLL_CONFIGURATION` | `true` | Also poll the Configuration partition (sites, services, and so on). |
-| `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when it changes. |
+| `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when an attribute definition changes. |
 | `POLL_DNS_ZONES` | `false` | Also poll the DNS application partitions. DNS records change often, so this is off by default. |
 | `ATTRIBUTE_EXCLUDE` | empty | Comma-separated attributes to leave out of snapshots and diffs, for example `lastLogonTimestamp,logonCount`. |
 | `DELETION_SWEEP_INTERVAL` | `15m` | How often to list the directory and look for objects that are gone. `0` turns it off. See [Deleted objects](#deleted-objects). |
 | `RETENTION_DAYS` | `0` | Delete versions older than this many days. `0` keeps everything. The latest version of each object is always kept. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `STALE_AFTER` | `2m` | Web UI only. How long without a poll before the UI warns that the data may be out of date. |
+| `WEB_LISTEN_ADDR` | `127.0.0.1:8080` | Web server only. The address it listens on. The `-addr` flag overrides it. |
+
+The web UI has no login, and anyone who can reach it can read everything adSpy has recorded. By default only the machine it runs on can. `WEB_LISTEN_ADDR=:8080` listens on every network interface; only use it where you trust everyone who can connect.
 
 ### What gets recorded
 
 - The poller follows one domain controller. It stores the last USN it processed together with the data, so it can be stopped and restarted without missing changes. If you point it at a different domain controller, or the domain controller is restored from a backup, it runs a full sync again.
 - Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the object's history.
 - The first sync records every object as a `baseline` version. Objects first seen afterwards are `created`. Later versions are `modified`, or `moved` when the distinguished name changed.
+- If you monitor more of the directory later, by changing `LDAP_BASEDN` or a `POLL_` setting, the added part is read in full and the objects in it are recorded as `baseline` too. If you monitor less, the objects no longer covered keep their last state and history, but are not updated.
 - A deleted object stays in adSpy with its history, marked as deleted. See [Deleted objects](#deleted-objects).
 - An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest. The web UI lists these under `#/failures` and links to the page when there are recent ones.
 
@@ -128,11 +132,17 @@ docker compose -f docker/docker-compose.yml run --rm --no-deps poller -check-del
 
 The web server answers `GET /healthz` with 200 when it can reach the database, for container and load balancer checks. `GET /api/health` reports when the poller last ran and how far behind it is.
 
+The web UI shows the same in its top bar, with a banner when there is something to know:
+
+- **Initial sync running**, with the number of objects received so far. Changes are recorded once it has finished. The same is shown for the full sync after a change or restore of the domain controller.
+- **Poller stalled**: the poller reaches the domain controller but has stored nothing for longer than `STALE_AFTER` although there is something to record, or the domain controller reports a lower USN than adSpy has already processed. The second can happen after a domain controller was rolled back in an unsupported way.
+- **Poller silent**: nothing has been heard from the poller for longer than `STALE_AFTER`.
+
 ### Upgrading
 
 There are no database migrations yet. After pulling a change to `database/schema.sql`, run the poller once with `-reset-db`. This deletes the recorded history.
 
-The change that added deletion tracking altered the schema, so a database created before it needs this.
+The changes that added deletion tracking and the stalled status altered the schema, so a database created before them needs this.
 
 ### LDAP authentication
 
@@ -153,7 +163,7 @@ sqlc generate
 go run ./cmd/gen-types
 
 # Frontend
-cd web/frontend && bun install && bun run check && bun run build
+cd web/frontend && bun install && bun run check && bun run test && bun run build
 ```
 
 ### Generating test changes

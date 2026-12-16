@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,10 @@ type fakeSource struct {
 	objects  map[string]int64
 	pageSize int
 
+	// contexts are the naming contexts polled. An object is in the one
+	// before the slash in its name, or in the first if there is no slash.
+	contexts []string
+
 	// beforePage runs before each page is delivered, to change the
 	// directory or fail part-way through a search.
 	beforePage func(page int) error
@@ -37,12 +42,21 @@ func (f *fakeSource) set(name string) {
 	f.objects[name] = f.highest
 }
 
-func (f *fakeSource) Changes(_ context.Context, from, to int64, handle func(Page) error) error {
+func (f *fakeSource) PolledContexts() []string { return f.contexts }
+
+func (f *fakeSource) contextOf(name string) string {
+	if nc, _, ok := strings.Cut(name, "/"); ok {
+		return nc
+	}
+	return f.contexts[0]
+}
+
+func (f *fakeSource) Changes(_ context.Context, nc string, from, to int64, handle func(Page) error) error {
 	f.searches = append(f.searches, [2]int64{from, to})
 
 	var names []string
 	for name, usn := range f.objects {
-		if usn >= from && usn <= to {
+		if f.contextOf(name) == nc && usn >= from && usn <= to {
 			names = append(names, name)
 		}
 	}
@@ -88,8 +102,10 @@ type fakeStore struct {
 	resets []Identity
 	// applied maps object name to the USN last stored for it.
 	applied map[string]int64
-	commits []int64
-	pages   int
+	// baseline holds the objects last delivered as part of a full read.
+	baseline map[string]bool
+	commits  []int64
+	pages    int
 
 	failOnPage int // 1-based ApplyPage call to fail, 0 for none
 }
@@ -111,9 +127,11 @@ func (s *fakeStore) ApplyPage(_ context.Context, page Page, commit *Commit) (int
 	}
 	for _, snap := range page.Snapshots {
 		s.applied[snap.DN] = snap.USNChanged
+		s.baseline[snap.DN] = page.Baseline
 	}
 	if commit != nil {
 		s.state.Cursor = commit.Cursor
+		s.state.NamingContexts = commit.NamingContexts
 		s.commits = append(s.commits, commit.Cursor)
 	}
 	return 0, nil
@@ -121,8 +139,8 @@ func (s *fakeStore) ApplyPage(_ context.Context, page Page, commit *Commit) (int
 
 func newFakes() (*fakeSource, *fakeStore, *Poller) {
 	identity := Identity{DCFQDN: "dc01.example.com", InvocationID: uuid.New()}
-	source := &fakeSource{identity: identity, objects: map[string]int64{}}
-	store := &fakeStore{state: SyncState{Identity: identity}, applied: map[string]int64{}}
+	source := &fakeSource{identity: identity, objects: map[string]int64{}, contexts: []string{"domain"}}
+	store := &fakeStore{state: SyncState{Identity: identity}, applied: map[string]int64{}, baseline: map[string]bool{}}
 	return source, store, &Poller{Source: source, Store: store}
 }
 
@@ -296,6 +314,7 @@ func TestCycle_ResumesFromStoredCursor(t *testing.T) {
 		source.set(name)
 	}
 	store.state.Cursor = 2
+	store.state.NamingContexts = []string{"domain"}
 
 	mustCycle(t, p)
 	if !reflect.DeepEqual(source.searches, [][2]int64{{3, 3}}) {
@@ -325,6 +344,100 @@ func TestCycle_IdentityChangeForcesFullSync(t *testing.T) {
 				t.Errorf("search after identity change = %v, want a full sync [1 3]", got)
 			}
 		})
+	}
+}
+
+// restart returns a new Poller on the same store, as after a change to the
+// configuration.
+func restart(source *fakeSource, store *fakeStore, contexts ...string) *Poller {
+	source.contexts = contexts
+	source.searches = nil
+	return &Poller{Source: source, Store: store}
+}
+
+func TestCycle_AddedNamingContextIsReadInFull(t *testing.T) {
+	source, store, p := newFakes()
+	source.set("a")
+	source.set("dns/old")
+	mustCycle(t, p)
+	if _, ok := store.applied["dns/old"]; ok {
+		t.Fatal("an object outside the polled naming contexts was stored")
+	}
+
+	// Nothing has changed in the directory, but there is a partition to read.
+	p = restart(source, store, "domain", "dns")
+	mustCycle(t, p)
+	if !reflect.DeepEqual(source.searches, [][2]int64{{1, 2}}) {
+		t.Errorf("searches = %v, want only the added partition, from the start", source.searches)
+	}
+	if !store.baseline["dns/old"] {
+		t.Error("an object that already existed in the added partition was not recorded as such")
+	}
+
+	source.set("dns/new")
+	mustCycle(t, p)
+	if store.applied["dns/new"] != 3 || store.baseline["dns/new"] {
+		t.Error("an object created after the full read was not recorded as a creation")
+	}
+}
+
+func TestCycle_AddedNamingContextDoesNotAffectTheOthers(t *testing.T) {
+	source, store, p := newFakes()
+	source.set("a")
+	source.set("dns/old")
+	mustCycle(t, p)
+
+	source.set("created while stopped")
+	p = restart(source, store, "domain", "dns")
+	mustCycle(t, p)
+	if !reflect.DeepEqual(source.searches, [][2]int64{{3, 3}, {1, 3}}) {
+		t.Errorf("searches = %v, want [[3 3] [1 3]]", source.searches)
+	}
+	if store.baseline["created while stopped"] {
+		t.Error("a creation in a partition already followed was recorded as existing state")
+	}
+}
+
+func TestCycle_InterruptedReadOfAddedNamingContextIsRepeated(t *testing.T) {
+	source, store, p := newFakes()
+	source.set("a")
+	for _, name := range []string{"dns/a", "dns/b", "dns/c"} {
+		source.set(name)
+	}
+	mustCycle(t, p)
+
+	p = restart(source, store, "domain", "dns")
+	store.failOnPage = store.pages + 2
+	if err := p.Cycle(context.Background()); err == nil {
+		t.Fatal("expected the cycle to fail")
+	}
+
+	// Also when the poller is restarted in between.
+	p = restart(source, store, "domain", "dns")
+	mustCycle(t, p)
+	if !reflect.DeepEqual(source.searches, [][2]int64{{1, 4}}) {
+		t.Errorf("searches = %v, want the full read again", source.searches)
+	}
+	if !reflect.DeepEqual(store.applied, source.objects) {
+		t.Errorf("stored %v, directory has %v", store.applied, source.objects)
+	}
+}
+
+func TestCycle_NamingContextAddedBackIsReadInFull(t *testing.T) {
+	source, store, p := newFakes()
+	source.contexts = []string{"domain", "dns"}
+	source.set("a")
+	source.set("dns/a")
+	mustCycle(t, p)
+
+	p = restart(source, store, "domain")
+	source.set("dns/missed")
+	mustCycle(t, p)
+
+	p = restart(source, store, "domain", "dns")
+	mustCycle(t, p)
+	if !store.baseline["dns/missed"] {
+		t.Error("an object created while its partition was not polled was missed or recorded as a creation")
 	}
 }
 

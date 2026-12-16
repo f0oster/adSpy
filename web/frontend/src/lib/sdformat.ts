@@ -74,20 +74,31 @@ export function formatAceType(typeName: string | undefined): string {
         .replace('DENIED', 'DENY');
 }
 
+// The SECURITY_DESCRIPTOR_CONTROL bits, named as Microsoft documents them
+// without the SE_ prefix:
+// https://learn.microsoft.com/windows/win32/secauthz/security-descriptor-control
+const CONTROL_FLAGS: [number, string][] = [
+    [0x0001, 'OWNER_DEFAULTED'],
+    [0x0002, 'GROUP_DEFAULTED'],
+    [0x0004, 'DACL_PRESENT'],
+    [0x0008, 'DACL_DEFAULTED'],
+    [0x0010, 'SACL_PRESENT'],
+    [0x0020, 'SACL_DEFAULTED'],
+    [0x0100, 'DACL_AUTO_INHERIT_REQ'],
+    [0x0200, 'SACL_AUTO_INHERIT_REQ'],
+    [0x0400, 'DACL_AUTO_INHERITED'],
+    [0x0800, 'SACL_AUTO_INHERITED'],
+    // Set when inheritance is disabled on the object.
+    [0x1000, 'DACL_PROTECTED'],
+    [0x2000, 'SACL_PROTECTED'],
+    [0x4000, 'RM_CONTROL_VALID'],
+    [0x8000, 'SELF_RELATIVE'],
+];
+
+/** The names of the control flags that are set, followed by the raw value. */
 export function formatControlFlags(flags: number | undefined): string {
     if (flags === undefined) return '(none)';
-    const flagNames: [number, string][] = [
-        [0x0004, 'PRESENT'],
-        [0x0008, 'DEFAULTED'],
-        [0x0100, 'TRUSTED'],
-        [0x0400, 'AUTO_INHERIT_REQ'],
-        [0x1000, 'AUTO_INHERITED'],
-        [0x4000, 'PROTECTED'],
-    ];
-    const matched = flagNames
-        .filter(([bit]) => (flags & bit) !== 0)
-        .map(([, name]) => name);
-    // TODO: Validate control flags are being parsed correctly
+    const names = CONTROL_FLAGS.filter(([bit]) => (flags & bit) !== 0).map(([, name]) => name);
     const hex = '0x' + flags.toString(16).padStart(4, '0');
-    return matched.length > 0 ? `${matched.join(', ')} [${hex}]` : `[${hex}]`;
+    return names.length > 0 ? `${names.join(', ')} [${hex}]` : `[${hex}]`;
 }

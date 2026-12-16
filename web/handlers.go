@@ -83,6 +83,19 @@ func timeParam(r *http.Request, name string) (pgtype.Timestamptz, error) {
 	return pgtype.Timestamptz{Time: parsed, Valid: true}, nil
 }
 
+// versionParam reads an optional version ID from the query string.
+func versionParam(r *http.Request, name string) (pgtype.Int8, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return pgtype.Int8{}, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return pgtype.Int8{}, err
+	}
+	return pgtype.Int8{Int64: parsed, Valid: true}, nil
+}
+
 func objectResponse(id pgtype.UUID, objectType, dn, namingContext string, updatedAt, deletedAt pgtype.Timestamptz) api.ADObject {
 	return api.ADObject{
 		ID:            formatUUID(id),
@@ -437,8 +450,15 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	before, err := versionParam(r, "before")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "before must be a version ID")
+		return
+	}
+
 	// One row more than asked for shows whether there is another page.
 	rows, err := sqlcgen.New(s.db.Pool()).ListRecentChanges(r.Context(), sqlcgen.ListRecentChangesParams{
+		Before:     before,
 		ObjectType: q.Get("type"),
 		ChangeType: changeType,
 		Attribute:  q.Get("attribute"),
@@ -602,11 +622,34 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	health.HighestUSN = row.HighestUsn
 	health.Lag = max(0, row.HighestUsn-row.LastProcessedUsn)
 	health.RecentFailures = row.RecentFailures
-	if row.LastPollAt.Valid {
-		health.Status = "ok"
-		if time.Since(row.LastPollAt.Time) > s.staleAfter {
-			health.Status = "stale"
-		}
+	health.Status, health.StalledReason = pollerStatus(row, time.Now(), s.staleAfter)
+	if row.LastProcessedUsn == 0 {
+		health.FirstSync = !row.LastSuccessAt.Valid
+		health.SyncedObjects = row.SyncedObjects
 	}
 	writeJSON(w, http.StatusOK, health)
+}
+
+// pollerStatus works out the status described on api.Health.
+func pollerStatus(row sqlcgen.GetPollerHealthRow, now time.Time, staleAfter time.Duration) (status, stalledReason string) {
+	if !row.LastPollAt.Valid {
+		return "unknown", ""
+	}
+	// A cycle records contact only when it starts, and a full sync is one
+	// long cycle. Each page it stores shows that the poller is alive too.
+	lastSeen := row.LastPollAt.Time
+	if row.ProgressAt.Valid && row.ProgressAt.Time.After(lastSeen) {
+		lastSeen = row.ProgressAt.Time
+	}
+	switch {
+	case now.Sub(lastSeen) > staleAfter:
+		return "stale", ""
+	case row.HighestUsn < row.LastProcessedUsn:
+		return "stalled", "usn_behind"
+	case row.HighestUsn > row.LastProcessedUsn && row.ProgressAt.Valid && now.Sub(row.ProgressAt.Time) > staleAfter:
+		return "stalled", "no_progress"
+	case row.LastProcessedUsn == 0:
+		return "syncing", ""
+	}
+	return "ok", ""
 }
