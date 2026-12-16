@@ -1,6 +1,6 @@
 module f0oster/adspy
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/f0oster/gokrb5 v0.0.0-20261213020206-ebdcf9d1669c
