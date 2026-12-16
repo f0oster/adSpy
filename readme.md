@@ -153,7 +153,7 @@ sqlc generate
 go run ./cmd/gen-types
 
 # Frontend
-cd web/frontend && bun install && bun run check && bun run build
+cd web/frontend && bun install && bun run check && bun run test && bun run build
 ```
 
 ### Generating test changes
