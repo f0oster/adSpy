@@ -83,6 +83,19 @@ func timeParam(r *http.Request, name string) (pgtype.Timestamptz, error) {
 	return pgtype.Timestamptz{Time: parsed, Valid: true}, nil
 }
 
+// versionParam reads an optional version ID from the query string.
+func versionParam(r *http.Request, name string) (pgtype.Int8, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return pgtype.Int8{}, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return pgtype.Int8{}, err
+	}
+	return pgtype.Int8{Int64: parsed, Valid: true}, nil
+}
+
 func objectResponse(id pgtype.UUID, objectType, dn, namingContext string, updatedAt, deletedAt pgtype.Timestamptz) api.ADObject {
 	return api.ADObject{
 		ID:            formatUUID(id),
@@ -437,8 +450,15 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	before, err := versionParam(r, "before")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "before must be a version ID")
+		return
+	}
+
 	// One row more than asked for shows whether there is another page.
 	rows, err := sqlcgen.New(s.db.Pool()).ListRecentChanges(r.Context(), sqlcgen.ListRecentChangesParams{
+		Before:     before,
 		ObjectType: q.Get("type"),
 		ChangeType: changeType,
 		Attribute:  q.Get("attribute"),

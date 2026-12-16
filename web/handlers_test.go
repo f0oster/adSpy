@@ -5,6 +5,27 @@ import (
 	"testing"
 )
 
+func TestVersionParam(t *testing.T) {
+	cases := []struct {
+		query string
+		want  int64
+		valid bool
+		fails bool
+	}{
+		{"", 0, false, false},
+		{"before=42", 42, true, false},
+		{"before=4294967296", 4294967296, true, false},
+		{"before=abc", 0, false, true},
+		{"before=99999999999999999999", 0, false, true},
+	}
+	for _, c := range cases {
+		got, err := versionParam(httptest.NewRequest("GET", "/api/changes?"+c.query, nil), "before")
+		if got.Int64 != c.want || got.Valid != c.valid || (err != nil) != c.fails {
+			t.Errorf("%q: got %+v, %v", c.query, got, err)
+		}
+	}
+}
+
 func TestPageParams(t *testing.T) {
 	cases := []struct {
 		query               string

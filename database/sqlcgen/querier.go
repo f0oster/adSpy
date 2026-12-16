@@ -54,7 +54,8 @@ type Querier interface {
 	ListObjectsForWeb(ctx context.Context, arg ListObjectsForWebParams) ([]ListObjectsForWebRow, error)
 	// The change feed: versions across all objects, newest first. Baseline
 	// versions are left out unless they are asked for, because the first sync
-	// records one for every object in the directory.
+	// records one for every object in the directory. "before" continues from a
+	// change already fetched; unlike an offset, it is not moved by new changes.
 	ListRecentChanges(ctx context.Context, arg ListRecentChangesParams) ([]ListRecentChangesRow, error)
 	// Objects the poller could not record, newest first.
 	ListRecentPollFailures(ctx context.Context, rowLimit int32) ([]ListRecentPollFailuresRow, error)

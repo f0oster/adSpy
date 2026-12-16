@@ -136,16 +136,14 @@
     }
 
     async function loadMore() {
-        if (loadingMore) return;
+        const oldest = items.at(-1);
+        if (loadingMore || !oldest) return;
         const id = requestId;
         loadingMore = true;
         try {
-            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, offset: items.length });
+            const feed = await fetchChanges({ ...requestParams(), limit: PAGE_SIZE, before: oldest.version_id });
             if (id !== requestId) return;
-            // New changes may have arrived since the first page, shifting
-            // the offsets; skip anything already shown.
-            const shown = new Set(items.map((item) => item.version_id));
-            items = [...items, ...feed.items.filter((item) => !shown.has(item.version_id))];
+            items = [...items, ...feed.items];
             hasMore = feed.has_more;
         } catch (e) {
             error = getErrorMessage(e);

@@ -110,7 +110,8 @@ ORDER BY object_type;
 -- name: ListRecentChanges :many
 -- The change feed: versions across all objects, newest first. Baseline
 -- versions are left out unless they are asked for, because the first sync
--- records one for every object in the directory.
+-- records one for every object in the directory. "before" continues from a
+-- change already fetched; unlike an offset, it is not moved by new changes.
 SELECT v.version_id, v.object_id, o.distinguishedName, o.object_type, o.deleted_at, v.change_type,
        v.usn_changed, v.observed_at, v.when_changed,
        COALESCE((
@@ -121,7 +122,8 @@ SELECT v.version_id, v.object_id, o.distinguishedName, o.object_type, o.deleted_
        ), '{}')::text[] AS attributes
 FROM ObjectVersions v
 JOIN Objects o ON o.object_id = v.object_id
-WHERE (sqlc.arg(object_type)::text = '' OR o.object_type = sqlc.arg(object_type))
+WHERE (sqlc.narg(before)::bigint IS NULL OR v.version_id < sqlc.narg(before))
+  AND (sqlc.arg(object_type)::text = '' OR o.object_type = sqlc.arg(object_type))
   AND (v.change_type = sqlc.arg(change_type)::text
        OR (sqlc.arg(change_type)::text = '' AND v.change_type <> 'baseline'))
   AND (sqlc.arg(search)::text = '' OR o.distinguishedName ILIKE '%' || sqlc.arg(search) || '%' ESCAPE '\')

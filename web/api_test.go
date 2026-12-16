@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -265,6 +266,17 @@ func TestAPI_ChangeFeed(t *testing.T) {
 		t.Error("has_more should be true when there is another page")
 	}
 	check("?limit=2&offset=2", "created")
+
+	// Continuing from a change is not affected by what was recorded after it.
+	newest, middle := feed.Items[0].VersionID, feed.Items[1].VersionID
+	check(fmt.Sprintf("?before=%d", newest), "modified", "created")
+	check(fmt.Sprintf("?before=%d", middle), "created")
+	if page := check(fmt.Sprintf("?limit=1&before=%d", newest), "modified"); !page.HasMore {
+		t.Error("has_more should be true when an older change was left out")
+	}
+	if code := f.get("/api/changes?before=first", nil); code != http.StatusBadRequest {
+		t.Errorf("malformed version ID: status %d, want 400", code)
+	}
 
 	if code := f.get("/api/changes?change_type=exploded", nil); code != http.StatusBadRequest {
 		t.Errorf("unknown change type: status %d, want 400", code)

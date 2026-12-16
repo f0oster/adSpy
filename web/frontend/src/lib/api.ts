@@ -104,6 +104,7 @@ export async function fetchChanges(params: FetchChangesParams = {}): Promise<Fee
   if (params.changeType) urlParams.set('change_type', params.changeType);
   if (params.since) urlParams.set('since', params.since);
   if (params.until) urlParams.set('until', params.until);
+  if (params.before !== undefined) urlParams.set('before', params.before.toString());
   urlParams.set('limit', (params.limit ?? 50).toString());
   urlParams.set('offset', (params.offset ?? 0).toString());
 
