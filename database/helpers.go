@@ -3,10 +3,11 @@ package database
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 )
 
 //go:embed schema.sql
@@ -17,40 +18,63 @@ func SchemaSQL() string {
 	return schemaSQL
 }
 
-// for dev convenience until I have a better way to handle database creation/deletion/migrations
-func ResetDatabase(ctx context.Context, managementDsn string, adSpyDsn string) {
-
-	managementPool, err := pgxpool.New(context.Background(), managementDsn)
+// ResetDatabase drops the database named in adSpyDSN, if it exists, and
+// creates it again with empty tables. managementDSN must connect to another
+// database on the same server.
+func ResetDatabase(ctx context.Context, managementDSN, adSpyDSN string) error {
+	name, err := resetTarget(managementDSN, adSpyDSN)
 	if err != nil {
-		fmt.Printf("Unable to connect: %v\n", err)
-		return
+		return err
 	}
-	defer managementPool.Close()
 
-	_, err = managementPool.Exec(ctx, "DROP DATABASE IF EXISTS adspy")
+	management, err := pgx.Connect(ctx, managementDSN)
 	if err != nil {
-		log.Fatalf("Failed to drop database: %v", err)
+		return fmt.Errorf("connecting with DB_MANAGEMENT_DSN: %w", err)
 	}
-	fmt.Println("Database 'adspy' dropped successfully (if it existed).")
+	defer management.Close(context.WithoutCancel(ctx))
 
-	_, err = managementPool.Exec(ctx, "CREATE DATABASE adspy")
+	slog.Warn("dropping and recreating the database, all recorded history in it is deleted",
+		"database", name, "server", management.Config().Host, "port", management.Config().Port)
+	quoted := pgx.Identifier{name}.Sanitize()
+	if _, err := management.Exec(ctx, "DROP DATABASE IF EXISTS "+quoted); err != nil {
+		return fmt.Errorf("dropping database %s: %w", quoted, err)
+	}
+	if _, err := management.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
+		return fmt.Errorf("creating database %s: %w", quoted, err)
+	}
+
+	adSpy, err := pgx.Connect(ctx, adSpyDSN)
 	if err != nil {
-		log.Fatalf("Failed to create database: %v", err)
+		return fmt.Errorf("connecting with DB_ADSPY_DSN: %w", err)
 	}
-	fmt.Println("Database 'adspy' created successfully.")
+	defer adSpy.Close(context.WithoutCancel(ctx))
 
-	managementPool.Close()
+	if _, err := adSpy.Exec(ctx, schemaSQL); err != nil {
+		return fmt.Errorf("creating tables in %s: %w", quoted, err)
+	}
+	slog.Info("database created", "database", name)
+	return nil
+}
 
-	adSpyPool, err := pgxpool.New(context.Background(), adSpyDsn)
+// resetTarget returns the name of the database to reset. It refuses when
+// there is none, or when it is one that should never be dropped.
+func resetTarget(managementDSN, adSpyDSN string) (string, error) {
+	adSpy, err := pgx.ParseConfig(adSpyDSN)
 	if err != nil {
-		fmt.Printf("Unable to connect: %v\n", err)
-		return
+		return "", fmt.Errorf("reading DB_ADSPY_DSN: %w", err)
 	}
-	defer adSpyPool.Close()
-
-	_, err = adSpyPool.Exec(ctx, schemaSQL)
+	management, err := pgx.ParseConfig(managementDSN)
 	if err != nil {
-		log.Fatalf("Failed to create tables: %v", err)
+		return "", fmt.Errorf("reading DB_MANAGEMENT_DSN: %w", err)
 	}
-	fmt.Println("Tables created successfully.")
+
+	switch adSpy.Database {
+	case "":
+		return "", errors.New("DB_ADSPY_DSN does not name a database, not resetting")
+	case "postgres", "template0", "template1":
+		return "", fmt.Errorf("DB_ADSPY_DSN names the system database %q, not resetting", adSpy.Database)
+	case management.Database:
+		return "", fmt.Errorf("DB_ADSPY_DSN and DB_MANAGEMENT_DSN both name the database %q, not resetting", adSpy.Database)
+	}
+	return adSpy.Database, nil
 }

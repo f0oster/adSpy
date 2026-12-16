@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -18,7 +19,7 @@ import (
 )
 
 func main() {
-	resetDB := flag.Bool("reset-db", false, "Reset database on startup (drops and recreates)")
+	resetDB := flag.Bool("reset-db", false, "Drop and recreate the database named in DB_ADSPY_DSN on startup. Deletes the recorded history.")
 	checkDeleted := flag.Bool("check-deleted", false,
 		"Report whether deleted objects are visible to the service account, then exit. Reads from the directory only.")
 	flag.Parse()
@@ -51,7 +52,9 @@ func main() {
 
 func run(ctx context.Context, cfg config.ADSpyConfiguration, resetDB bool) error {
 	if resetDB {
-		database.ResetDatabase(ctx, cfg.ManagementDsn, cfg.AdSpyDsn)
+		if err := database.ResetDatabase(ctx, cfg.ManagementDsn, cfg.AdSpyDsn); err != nil {
+			return fmt.Errorf("resetting the database: %w", err)
+		}
 	}
 	db := database.NewDatabase(cfg.AdSpyDsn, cfg.ManagementDsn)
 	if err := db.Connect(ctx); err != nil {

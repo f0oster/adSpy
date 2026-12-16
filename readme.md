@@ -61,7 +61,7 @@ go build -o adspy-web ./cmd/web
 ./adspy-web
 ```
 
-The first time you run the poller, pass `-reset-db` so it creates the `adspy` database and tables. Don't use the flag after that unless you want to start over, as it drops the existing database.
+The first time you run the poller, pass `-reset-db` so it creates the database named in `DB_ADSPY_DSN` and its tables. Don't use the flag after that unless you want to start over, as it drops that database first.
 
 ## Configuration
 
