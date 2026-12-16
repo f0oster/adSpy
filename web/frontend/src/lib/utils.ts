@@ -80,9 +80,12 @@ export function formatWhen(dateStr: string | undefined, now: number = Date.now()
 // Attributes the directory maintains itself. They change with nearly every
 // version, so the UI keeps them out of the way. They are still recorded.
 const TECHNICAL_ATTRIBUTES = new Set(
-  ['uSNChanged', 'uSNCreated', 'whenChanged', 'dSCorePropagationData', 'replPropertyMetaData'].map((name) =>
-    name.toLowerCase()
-  )
+  [
+    'uSNChanged', 'uSNCreated', 'whenChanged', 'dSCorePropagationData', 'replPropertyMetaData',
+    // On the head of each partition: replication state, and a signature that
+    // is updated by each backup of a domain controller.
+    'replUpToDateVector', 'repsFrom', 'repsTo', 'dSASignature',
+  ].map((name) => name.toLowerCase())
 );
 
 export function isTechnicalAttribute(name: string): boolean {

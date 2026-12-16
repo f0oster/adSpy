@@ -29,7 +29,7 @@ The tool monitors Active Directory for object-level changes, snapshots those cha
   - lists such as group members as what was added and removed
   - permissions as the access entries that were added, removed, modified or reordered, with the full list before and after available alongside
   - a first-seen, deleted or restored version with the object's attributes at that point
-- Attributes the directory maintains itself, such as `uSNChanged` and `whenChanged`, are recorded but kept in a collapsed section. Every version can also show all of its attributes, changed or not.
+- Attributes the directory maintains itself, such as `uSNChanged`, `whenChanged` and the replication state of a partition, are recorded but kept in a collapsed section. Every version can also show all of its attributes, changed or not.
 - The top bar shows whether the poller is keeping up. A banner appears when it has stopped, or when objects could not be recorded.
 
 Every page has its own address, so a filtered feed, an object or a single version can be bookmarked or shared. `#/dn/<distinguished name>` goes to an object by name.
