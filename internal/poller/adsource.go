@@ -125,12 +125,12 @@ func (s *ADSource) isSchemaContext(nc string) bool {
 
 func (s *ADSource) Changes(ctx context.Context, fromUSN, toUSN int64, handle func(Page) error) error {
 	for _, nc := range s.searchOrder() {
-		found := 0
+		definitions := 0
 		err := s.AD.SearchChanges(nc, fromUSN, toUSN, func(entries []*ldap.Entry) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			found += len(entries)
+			definitions += countAttributeDefinitions(entries)
 			return handle(s.toPage(nc, entries))
 		})
 		if err != nil {
@@ -139,8 +139,8 @@ func (s *ADSource) Changes(ctx context.Context, fromUSN, toUSN int64, handle fun
 
 		// The schema was loaded at startup, so a full sync (fromUSN 1) has
 		// nothing newer to pick up.
-		if s.isSchemaContext(nc) && found > 0 && fromUSN > 1 {
-			slog.Info("schema objects changed, reloading the attribute schema", "objects", found)
+		if s.isSchemaContext(nc) && definitions > 0 && fromUSN > 1 {
+			slog.Info("attribute definitions changed, reloading the attribute schema", "definitions", definitions)
 			if err := s.AD.ReloadSchema(); err != nil {
 				return fmt.Errorf("reloading schema: %w", err)
 			}
@@ -152,6 +152,23 @@ func (s *ADSource) Changes(ctx context.Context, fromUSN, toUSN int64, handle fun
 		}
 	}
 	return nil
+}
+
+// countAttributeDefinitions counts the entries that define an attribute. The
+// schema partition holds other objects too, and its head changes in the
+// normal course of things, for example with each backup of a domain
+// controller. None of those affect how attributes are read.
+func countAttributeDefinitions(entries []*ldap.Entry) int {
+	count := 0
+	for _, entry := range entries {
+		for _, class := range entry.GetAttributeValues("objectClass") {
+			if strings.EqualFold(class, "attributeSchema") {
+				count++
+				break
+			}
+		}
+	}
+	return count
 }
 
 // toPage parses entries and turns them into snapshots. An entry that cannot

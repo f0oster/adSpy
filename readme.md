@@ -93,7 +93,7 @@ These settings are optional and shown with their defaults:
 | `POLL_INTERVAL` | `5s` | Delay between poll cycles. |
 | `LDAP_PAGESIZE` | `1000` | Objects fetched and stored per page. |
 | `POLL_CONFIGURATION` | `true` | Also poll the Configuration partition (sites, services, and so on). |
-| `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when it changes. |
+| `POLL_SCHEMA` | `true` | Also poll the Schema partition. The attribute schema is reloaded when an attribute definition changes. |
 | `POLL_DNS_ZONES` | `false` | Also poll the DNS application partitions. DNS records change often, so this is off by default. |
 | `ATTRIBUTE_EXCLUDE` | empty | Comma-separated attributes to leave out of snapshots and diffs, for example `lastLogonTimestamp,logonCount`. |
 | `DELETION_SWEEP_INTERVAL` | `15m` | How often to list the directory and look for objects that are gone. `0` turns it off. See [Deleted objects](#deleted-objects). |
