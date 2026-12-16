@@ -12,10 +12,14 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", ":8080", "Listen address for web server (e.g., :8080)")
+	addr := flag.String("addr", "", "Listen address, such as 127.0.0.1:8080. Overrides WEB_LISTEN_ADDR")
 	flag.Parse()
 
 	adSpyConfig := config.LoadEnvConfig(".env")
+	listenAddr := adSpyConfig.WebListenAddr
+	if *addr != "" {
+		listenAddr = *addr
+	}
 
 	ctx := context.Background()
 	db := database.NewDatabase(adSpyConfig.AdSpyDsn, adSpyConfig.ManagementDsn)
@@ -24,13 +28,13 @@ func main() {
 	}
 	defer db.Close()
 
-	webServer := web.NewServer(db, *addr, adSpyConfig)
+	webServer := web.NewServer(db, listenAddr, adSpyConfig)
 	// A listen address without a host, such as ":8080", is reachable on localhost.
-	displayAddr := *addr
+	displayAddr := listenAddr
 	if strings.HasPrefix(displayAddr, ":") {
 		displayAddr = "localhost" + displayAddr
 	}
-	log.Printf("Starting web interface at http://%s", displayAddr)
+	log.Printf("Starting web interface at http://%s (listening on %s)", displayAddr, listenAddr)
 	if err := webServer.Start(); err != nil {
 		log.Fatalf("Web server error: %v", err)
 	}

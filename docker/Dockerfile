@@ -37,5 +37,7 @@ ENTRYPOINT ["adspy-poller"]
 
 FROM runtime AS web
 COPY --from=build /out/adspy-web /usr/local/bin/adspy-web
+# Listen on every interface of the container, so that its port can be published.
+ENV WEB_LISTEN_ADDR=:8080
 EXPOSE 8080
 ENTRYPOINT ["adspy-web"]

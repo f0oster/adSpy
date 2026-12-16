@@ -100,6 +100,9 @@ These settings are optional and shown with their defaults:
 | `RETENTION_DAYS` | `0` | Delete versions older than this many days. `0` keeps everything. The latest version of each object is always kept. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `STALE_AFTER` | `2m` | Web UI only. How long without a poll before the UI warns that the data may be out of date. |
+| `WEB_LISTEN_ADDR` | `127.0.0.1:8080` | Web server only. The address it listens on. The `-addr` flag overrides it. |
+
+The web UI has no login, and anyone who can reach it can read everything adSpy has recorded. By default only the machine it runs on can. `WEB_LISTEN_ADDR=:8080` listens on every network interface; only use it where you trust everyone who can connect.
 
 ### What gets recorded
 
