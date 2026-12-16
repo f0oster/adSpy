@@ -109,6 +109,7 @@ The web UI has no login, and anyone who can reach it can read everything adSpy h
 - The poller follows one domain controller. It stores the last USN it processed together with the data, so it can be stopped and restarted without missing changes. If you point it at a different domain controller, or the domain controller is restored from a backup, it runs a full sync again.
 - Polling sees the latest state of an object, not every change. If an object changes twice between two polls, adSpy records one version containing both changes. When the poller has been down for a while, the versions it records on catching up are marked in the object's history.
 - The first sync records every object as a `baseline` version. Objects first seen afterwards are `created`. Later versions are `modified`, or `moved` when the distinguished name changed.
+- If you monitor more of the directory later, by changing `LDAP_BASEDN` or a `POLL_` setting, the added part is read in full and the objects in it are recorded as `baseline` too. If you monitor less, the objects no longer covered keep their last state and history, but are not updated.
 - A deleted object stays in adSpy with its history, marked as deleted. See [Deleted objects](#deleted-objects).
 - An object that cannot be processed is written to the `PollFailures` table and skipped, so it does not hold up the rest. The web UI lists these under `#/failures` and links to the page when there are recent ones.
 

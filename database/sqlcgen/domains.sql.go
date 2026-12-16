@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearSyncedNamingContexts = `-- name: ClearSyncedNamingContexts :exec
+DELETE FROM SyncedNamingContexts
+WHERE domain_id = $1
+`
+
+func (q *Queries) ClearSyncedNamingContexts(ctx context.Context, domainID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearSyncedNamingContexts, domainID)
+	return err
+}
+
 const getDomainSyncState = `-- name: GetDomainSyncState :one
 SELECT domain_controller, dc_invocation_id, last_processed_usn
 FROM Domains
@@ -125,6 +135,48 @@ func (q *Queries) InsertPollGap(ctx context.Context, arg InsertPollGapParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertSyncedNamingContexts = `-- name: InsertSyncedNamingContexts :exec
+INSERT INTO SyncedNamingContexts (domain_id, naming_context)
+SELECT $1::uuid, unnest($2::text[])
+`
+
+type InsertSyncedNamingContextsParams struct {
+	DomainID       pgtype.UUID `json:"domain_id"`
+	NamingContexts []string    `json:"naming_contexts"`
+}
+
+func (q *Queries) InsertSyncedNamingContexts(ctx context.Context, arg InsertSyncedNamingContextsParams) error {
+	_, err := q.db.Exec(ctx, insertSyncedNamingContexts, arg.DomainID, arg.NamingContexts)
+	return err
+}
+
+const listSyncedNamingContexts = `-- name: ListSyncedNamingContexts :many
+SELECT naming_context
+FROM SyncedNamingContexts
+WHERE domain_id = $1
+ORDER BY naming_context
+`
+
+func (q *Queries) ListSyncedNamingContexts(ctx context.Context, domainID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSyncedNamingContexts, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var naming_context string
+		if err := rows.Scan(&naming_context); err != nil {
+			return nil, err
+		}
+		items = append(items, naming_context)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recordHeartbeat = `-- name: RecordHeartbeat :exec

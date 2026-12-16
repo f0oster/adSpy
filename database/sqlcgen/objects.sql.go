@@ -25,7 +25,7 @@ func (q *Queries) ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) err
 }
 
 const getObjectState = `-- name: GetObjectState :one
-SELECT distinguishedName, object_type, last_processed_usn, current_version_id, deleted_at
+SELECT distinguishedName, object_type, naming_context, last_processed_usn, current_version_id, deleted_at
 FROM Objects
 WHERE object_id = $1
 FOR UPDATE
@@ -34,6 +34,7 @@ FOR UPDATE
 type GetObjectStateRow struct {
 	Distinguishedname string             `json:"distinguishedname"`
 	ObjectType        string             `json:"object_type"`
+	NamingContext     string             `json:"naming_context"`
 	LastProcessedUsn  pgtype.Int8        `json:"last_processed_usn"`
 	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
@@ -45,6 +46,7 @@ func (q *Queries) GetObjectState(ctx context.Context, objectID pgtype.UUID) (Get
 	err := row.Scan(
 		&i.Distinguishedname,
 		&i.ObjectType,
+		&i.NamingContext,
 		&i.LastProcessedUsn,
 		&i.CurrentVersionID,
 		&i.DeletedAt,
@@ -78,6 +80,22 @@ func (q *Queries) InsertObject(ctx context.Context, arg InsertObjectParams) erro
 		arg.DomainID,
 		arg.DeletedAt,
 	)
+	return err
+}
+
+const updateObjectNamingContext = `-- name: UpdateObjectNamingContext :exec
+UPDATE Objects
+SET naming_context = $1
+WHERE object_id = $2
+`
+
+type UpdateObjectNamingContextParams struct {
+	NamingContext string      `json:"naming_context"`
+	ObjectID      pgtype.UUID `json:"object_id"`
+}
+
+func (q *Queries) UpdateObjectNamingContext(ctx context.Context, arg UpdateObjectNamingContextParams) error {
+	_, err := q.db.Exec(ctx, updateObjectNamingContext, arg.NamingContext, arg.ObjectID)
 	return err
 }
 

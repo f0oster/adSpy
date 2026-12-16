@@ -19,11 +19,20 @@ CREATE TABLE Domains (
     progress_at TIMESTAMPTZ
 );
 
+-- The search bases that have been read in full and followed up to
+-- Domains.last_processed_usn. One that is not listed here is read from the
+-- start, and the objects found in it are recorded as existing state.
+CREATE TABLE SyncedNamingContexts (
+    domain_id UUID NOT NULL REFERENCES Domains(domain_id),
+    naming_context TEXT NOT NULL,
+    PRIMARY KEY (domain_id, naming_context)
+);
+
 CREATE TABLE Objects (
     object_id UUID PRIMARY KEY,
     object_type VARCHAR(255) NOT NULL,
     distinguishedName TEXT NOT NULL,
-    -- The naming context (directory partition) the object was read from.
+    -- The naming context (directory partition) the object was last read from.
     naming_context TEXT NOT NULL DEFAULT '',
     -- uSNChanged of the object when it was last processed. Only comparable
     -- with USNs from the same domain controller; cleared on a resync.

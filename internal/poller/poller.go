@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,8 +59,9 @@ type Page struct {
 
 	// The poller fills these in before the page is stored.
 
-	// Baseline is set during a full sync: objects seen for the first time
-	// already existed and are recorded as such, not as creations.
+	// Baseline is set while a naming context is read in full: objects seen
+	// for the first time already existed and are recorded as such, not as
+	// creations.
 	Baseline bool
 	// InvocationID identifies the domain controller the USNs came from.
 	InvocationID uuid.UUID
@@ -69,27 +71,36 @@ type Page struct {
 type SyncState struct {
 	Identity Identity
 	Cursor   int64
+	// NamingContexts have been read in full and followed up to Cursor.
+	NamingContexts []string
 }
 
 // Commit is passed with the last page of a cycle. It moves the cursor.
 type Commit struct {
 	Cursor int64
+	// NamingContexts are the ones followed up to Cursor. They replace those
+	// stored before: one that is no longer polled misses changes from here
+	// on, so it has to be read in full if it is polled again.
+	NamingContexts []string
 }
 
 // Source is the directory being polled.
 type Source interface {
 	Identity(ctx context.Context) (Identity, error)
 	HighestCommittedUSN(ctx context.Context) (int64, error)
-	// Changes passes every object whose uSNChanged lies in [fromUSN, toUSN]
-	// to handle, one page at a time.
-	Changes(ctx context.Context, fromUSN, toUSN int64, handle func(Page) error) error
+	// PolledContexts lists the naming contexts to poll, in the order to
+	// search them.
+	PolledContexts() []string
+	// Changes passes every object in namingContext whose uSNChanged lies in
+	// [fromUSN, toUSN] to handle, one page at a time.
+	Changes(ctx context.Context, namingContext string, fromUSN, toUSN int64, handle func(Page) error) error
 }
 
 // Store is where snapshots and the cursor are kept.
 type Store interface {
 	SyncState(ctx context.Context) (SyncState, error)
 	// ResetSync records a new domain controller identity and clears the
-	// cursor and every per-object USN.
+	// cursor, the naming contexts read so far and every per-object USN.
 	ResetSync(ctx context.Context, identity Identity) error
 	// Heartbeat records that a cycle started and the highest USN seen.
 	Heartbeat(ctx context.Context, highestUSN int64) error
@@ -117,6 +128,8 @@ type Poller struct {
 	loaded   bool
 	identity Identity
 	cursor   int64
+	// synced are the naming contexts followed up to cursor.
+	synced []string
 }
 
 // Run polls until ctx is cancelled. A failed cycle is logged and retried with
@@ -211,18 +224,25 @@ func (p *Poller) Cycle(ctx context.Context) error {
 		slog.Warn("highest committed USN is behind the cursor", "highest", highest, "cursor", p.cursor)
 		return nil
 	}
-	if highest == p.cursor {
+
+	contexts := p.Source.PolledContexts()
+	var added []string
+	for _, nc := range contexts {
+		if p.needsFullRead(nc) {
+			added = append(added, nc)
+		}
+	}
+	if highest == p.cursor && len(added) == 0 {
 		return nil
+	}
+	if p.cursor > 0 && len(added) > 0 {
+		slog.Info("reading newly monitored naming contexts in full", "naming_contexts", added)
 	}
 
 	from := p.cursor + 1
-	// A cursor of zero means nothing has been synced from this domain
-	// controller yet, so this cycle is a full sync.
-	baseline := p.cursor == 0
 	objects, failed := 0, 0
 
 	apply := func(page Page, commit *Commit) error {
-		page.Baseline = baseline
 		page.InvocationID = p.identity.InvocationID
 		n, err := p.Store.ApplyPage(ctx, page, commit)
 		if err != nil {
@@ -236,35 +256,53 @@ func (p *Poller) Cycle(ctx context.Context) error {
 	// Each page is held back until the next one arrives, so that the last
 	// page can be stored together with the new cursor.
 	var pending *Page
-	err = p.Source.Changes(ctx, from, highest, func(page Page) error {
-		if err := ctx.Err(); err != nil {
-			return err
+	for _, nc := range contexts {
+		ncFrom, baseline := from, false
+		if p.needsFullRead(nc) {
+			ncFrom, baseline = 1, true
 		}
-		if pending != nil {
-			if err := apply(*pending, nil); err != nil {
+		if ncFrom > highest {
+			continue
+		}
+		err := p.Source.Changes(ctx, nc, ncFrom, highest, func(page Page) error {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
+			page.Baseline = baseline
+			if pending != nil {
+				if err := apply(*pending, nil); err != nil {
+					return err
+				}
+			}
+			pending = &page
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("fetching changes in %s for USN %d-%d: %w", nc, ncFrom, highest, err)
 		}
-		pending = &page
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("fetching changes for USN %d-%d: %w", from, highest, err)
 	}
 
 	last := Page{}
 	if pending != nil {
 		last = *pending
 	}
-	if err := apply(last, &Commit{Cursor: highest}); err != nil {
+	if err := apply(last, &Commit{Cursor: highest, NamingContexts: contexts}); err != nil {
 		return err
 	}
 	p.cursor = highest
+	p.synced = contexts
 
 	if objects > 0 || failed > 0 {
 		slog.Info("processed changes", "from_usn", from, "to_usn", highest, "objects", objects, "failed", failed)
 	}
 	return nil
+}
+
+// needsFullRead reports whether nc has to be read from the start: nothing
+// has been synced from this domain controller yet, or nc was not polled up
+// to the cursor.
+func (p *Poller) needsFullRead(nc string) bool {
+	return p.cursor == 0 || !slices.Contains(p.synced, nc)
 }
 
 // checkIdentity makes sure the cursor belongs to the domain controller being
@@ -286,6 +324,7 @@ func (p *Poller) checkIdentity(ctx context.Context) error {
 
 	if state.Identity.Matches(identity) {
 		p.cursor = state.Cursor
+		p.synced = state.NamingContexts
 		slog.Info("resuming", "domain_controller", identity.DCFQDN, "cursor", p.cursor)
 	} else {
 		slog.Warn("domain controller identity changed, starting a full sync",
@@ -295,6 +334,7 @@ func (p *Poller) checkIdentity(ctx context.Context) error {
 			return fmt.Errorf("resetting sync state: %w", err)
 		}
 		p.cursor = 0
+		p.synced = nil
 	}
 
 	p.identity = identity

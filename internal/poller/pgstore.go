@@ -50,7 +50,8 @@ func (s *PGStore) EnsureDomain(ctx context.Context, identity Identity) error {
 }
 
 func (s *PGStore) SyncState(ctx context.Context) (SyncState, error) {
-	row, err := sqlcgen.New(s.Pool).GetDomainSyncState(ctx, pgUUID(s.DomainID))
+	q := sqlcgen.New(s.Pool)
+	row, err := q.GetDomainSyncState(ctx, pgUUID(s.DomainID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SyncState{}, nil
 	}
@@ -64,6 +65,9 @@ func (s *PGStore) SyncState(ctx context.Context) (SyncState, error) {
 	}
 	if row.DcInvocationID.Valid {
 		state.Identity.InvocationID = row.DcInvocationID.Bytes
+	}
+	if state.NamingContexts, err = q.ListSyncedNamingContexts(ctx, pgUUID(s.DomainID)); err != nil {
+		return SyncState{}, fmt.Errorf("list synced naming contexts failed: %w", err)
 	}
 	return state, nil
 }
@@ -86,6 +90,9 @@ func (s *PGStore) ResetSync(ctx context.Context, identity Identity) error {
 		DcInvocationID:   pgUUID(identity.InvocationID),
 	}); err != nil {
 		return fmt.Errorf("reset domain sync state failed: %w", err)
+	}
+	if err := q.ClearSyncedNamingContexts(ctx, pgUUID(s.DomainID)); err != nil {
+		return fmt.Errorf("clear synced naming contexts failed: %w", err)
 	}
 	// Per-object USNs came from the previous domain controller and mean
 	// nothing on this one.
@@ -164,6 +171,15 @@ func (s *PGStore) ApplyPage(ctx context.Context, page Page, commit *Commit) (int
 			LastProcessedUsn: commit.Cursor,
 		}); err != nil {
 			return 0, fmt.Errorf("update domain cursor failed: %w", err)
+		}
+		if err := q.ClearSyncedNamingContexts(ctx, pgUUID(s.DomainID)); err != nil {
+			return 0, fmt.Errorf("clear synced naming contexts failed: %w", err)
+		}
+		if err := q.InsertSyncedNamingContexts(ctx, sqlcgen.InsertSyncedNamingContextsParams{
+			DomainID:       pgUUID(s.DomainID),
+			NamingContexts: commit.NamingContexts,
+		}); err != nil {
+			return 0, fmt.Errorf("record synced naming contexts failed: %w", err)
 		}
 	}
 	if err := q.RecordProgress(ctx, pgUUID(s.DomainID)); err != nil {

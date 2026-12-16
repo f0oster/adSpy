@@ -22,6 +22,20 @@ SET last_processed_usn = sqlc.arg(last_processed_usn),
     last_success_at = now()
 WHERE domain_id = sqlc.arg(domain_id);
 
+-- name: ListSyncedNamingContexts :many
+SELECT naming_context
+FROM SyncedNamingContexts
+WHERE domain_id = $1
+ORDER BY naming_context;
+
+-- name: ClearSyncedNamingContexts :exec
+DELETE FROM SyncedNamingContexts
+WHERE domain_id = $1;
+
+-- name: InsertSyncedNamingContexts :exec
+INSERT INTO SyncedNamingContexts (domain_id, naming_context)
+SELECT sqlc.arg(domain_id)::uuid, unnest(sqlc.arg(naming_contexts)::text[]);
+
 -- name: RecordProgress :exec
 -- Records that a page of objects was stored.
 UPDATE Domains

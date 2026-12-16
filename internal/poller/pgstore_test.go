@@ -197,6 +197,69 @@ func TestPGStore_ResetSyncClearsCursorAndObjectUSNs(t *testing.T) {
 	}
 }
 
+func TestPGStore_RemembersNamingContexts(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+
+	check := func(want ...string) {
+		t.Helper()
+		state, err := f.store.SyncState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(state.NamingContexts, want) {
+			t.Errorf("naming contexts = %v, want %v", state.NamingContexts, want)
+		}
+	}
+
+	check()
+	for _, contexts := range [][]string{{"DC=a", "DC=b"}, {"DC=b"}} {
+		if _, err := f.store.ApplyPage(ctx, Page{}, &Commit{Cursor: 5, NamingContexts: contexts}); err != nil {
+			t.Fatal(err)
+		}
+		check(contexts...)
+	}
+	// Only the commit at the end of a cycle changes them.
+	f.apply(t, Page{})
+	check("DC=b")
+
+	if err := f.store.ResetSync(ctx, Identity{DCFQDN: "dc02.example.com", InvocationID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+// After the base DN is widened, the same objects are found under another
+// search base. They must still be checked for deletion.
+func TestPGStore_WidenedBaseDNKeepsObjectsInTheSweep(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	gone, other := uuid.New(), uuid.New()
+
+	narrow := snap(gone, 10, map[string][]string{"cn": {"alice"}})
+	narrow.NamingContext = "OU=Staff,DC=example,DC=com"
+	f.apply(t, Page{Baseline: true, Snapshots: []*snapshot.Snapshot{narrow}})
+
+	// Unchanged, so only the search base differs.
+	wide := snap(gone, 10, map[string][]string{"cn": {"alice"}})
+	wide.NamingContext = "DC=example,DC=com"
+	kept := snap(other, 11, map[string][]string{"cn": {"bob"}})
+	kept.NamingContext = "DC=example,DC=com"
+	f.apply(t, Page{Baseline: true, Snapshots: []*snapshot.Snapshot{wide, kept}})
+
+	if got := f.changeTypes(t, gone); !slices.Equal(got, []string{"baseline"}) {
+		t.Errorf("change types after widening = %v, want [baseline]", got)
+	}
+	result, err := f.store.MarkMissingDeleted(ctx,
+		map[string]Present{"DC=example,DC=com": {GUIDs: []uuid.UUID{other}}}, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 1 {
+		t.Errorf("marked %d objects deleted, want 1", result.Deleted)
+	}
+}
+
 func (f *storeFixture) apply(t *testing.T, page Page) {
 	t.Helper()
 	if failed, err := f.store.ApplyPage(context.Background(), page, nil); err != nil || failed != 0 {

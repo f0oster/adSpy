@@ -14,6 +14,7 @@ type Querier interface {
 	// USNs are local to a domain controller, so they are cleared when the poller
 	// starts following a different one.
 	ClearObjectUSNs(ctx context.Context, domainID pgtype.UUID) error
+	ClearSyncedNamingContexts(ctx context.Context, domainID pgtype.UUID) error
 	// How many versions GetObjectTimeline has to page through.
 	CountObjectTimeline(ctx context.Context, arg CountObjectTimelineParams) (int64, error)
 	CountObjectVersions(ctx context.Context, objectID pgtype.UUID) (int64, error)
@@ -47,6 +48,7 @@ type Querier interface {
 	// Run just before the cursor moves. Records a gap if the poller had not been
 	// caught up for longer than the threshold.
 	InsertPollGap(ctx context.Context, arg InsertPollGapParams) (int64, error)
+	InsertSyncedNamingContexts(ctx context.Context, arg InsertSyncedNamingContextsParams) error
 	InsertVersion(ctx context.Context, arg InsertVersionParams) (int64, error)
 	// Names of the attributes that have at least one recorded change.
 	ListChangedAttributes(ctx context.Context) ([]string, error)
@@ -62,6 +64,7 @@ type Querier interface {
 	// Objects the poller could not record, newest first.
 	ListRecentPollFailures(ctx context.Context, rowLimit int32) ([]ListRecentPollFailuresRow, error)
 	ListSingleValuedAttributes(ctx context.Context) ([]string, error)
+	ListSyncedNamingContexts(ctx context.Context, domainID pgtype.UUID) ([]string, error)
 	PrunePollFailures(ctx context.Context, arg PrunePollFailuresParams) (int64, error)
 	PrunePollGaps(ctx context.Context, arg PrunePollGapsParams) (int64, error)
 	// Deletes versions older than the cutoff. The current version of an object
@@ -79,6 +82,7 @@ type Querier interface {
 	ResetDomainSyncState(ctx context.Context, arg ResetDomainSyncStateParams) error
 	// Moves the cursor. The poller is caught up at this point.
 	UpdateDomainLastProcessedUSN(ctx context.Context, arg UpdateDomainLastProcessedUSNParams) error
+	UpdateObjectNamingContext(ctx context.Context, arg UpdateObjectNamingContextParams) error
 	UpdateObjectUSN(ctx context.Context, arg UpdateObjectUSNParams) error
 	UpdateObjectVersion(ctx context.Context, arg UpdateObjectVersionParams) error
 	UpsertAttributeSchema(ctx context.Context, arg []UpsertAttributeSchemaParams) *UpsertAttributeSchemaBatchResults

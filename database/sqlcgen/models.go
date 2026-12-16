@@ -85,3 +85,8 @@ type Pollgap struct {
 	UsnFrom        int64              `json:"usn_from"`
 	UsnTo          int64              `json:"usn_to"`
 }
+
+type Syncednamingcontext struct {
+	DomainID      pgtype.UUID `json:"domain_id"`
+	NamingContext string      `json:"naming_context"`
+}

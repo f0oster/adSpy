@@ -1,5 +1,5 @@
 -- name: GetObjectState :one
-SELECT distinguishedName, object_type, last_processed_usn, current_version_id, deleted_at
+SELECT distinguishedName, object_type, naming_context, last_processed_usn, current_version_id, deleted_at
 FROM Objects
 WHERE object_id = $1
 FOR UPDATE;
@@ -24,6 +24,11 @@ WHERE object_id = sqlc.arg(object_id);
 -- name: UpdateObjectUSN :exec
 UPDATE Objects
 SET last_processed_usn = sqlc.arg(last_processed_usn)
+WHERE object_id = sqlc.arg(object_id);
+
+-- name: UpdateObjectNamingContext :exec
+UPDATE Objects
+SET naming_context = sqlc.arg(naming_context)
 WHERE object_id = sqlc.arg(object_id);
 
 -- name: ClearObjectUSNs :exec
