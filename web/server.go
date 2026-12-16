@@ -30,44 +30,20 @@ type Server struct {
 
 // NewServer creates a new web server instance.
 func NewServer(db *database.Database, addr string, cfg config.ADSpyConfiguration) *Server {
-	// Create LDAP client for SID/GUID resolution. Like the poller it uses
-	// LDAPS (or StartTLS on port 389) with a channel-bound Kerberos bind;
-	// the keytab is used when one is configured and the password otherwise.
-	ldapServer := ldapconn.URL(cfg.DcFQDN, cfg.StartTLS)
+	if cfg.TLSSkipVerify {
+		log.Printf("WARNING: LDAPS certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)")
+	}
 	credential := "password"
 	if cfg.KeytabFile != "" {
 		credential = "keytab"
 	}
-	if cfg.TLSSkipVerify {
-		log.Printf("WARNING: LDAPS certificate verification is disabled (LDAP_TLS_SKIP_VERIFY)")
-	}
-	log.Printf("Creating LDAP client: Server=%s, BaseDN=%s, Kerberos principal=%s (%s)", ldapServer, cfg.BaseDN, cfg.Username, credential)
-	ldapClient, err := gontsd.NewLDAPClient(gontsd.LDAPConfig{
-		Server:             ldapServer,
-		BaseDN:             cfg.BaseDN,
-		Username:           cfg.Username,
-		Realm:              cfg.Realm,
-		Password:           cfg.Password,
-		KeytabFile:         cfg.KeytabFile,
-		CAFile:             cfg.TLSCAFile,
-		InsecureSkipVerify: cfg.TLSSkipVerify,
-		UseTLS:             cfg.StartTLS,
-	})
-
-	var resolver *gontsd.Resolver
+	log.Printf("Connecting to the directory for name resolution: Server=%s, Kerberos principal=%s (%s)",
+		ldapconn.URL(cfg.DcFQDN, cfg.StartTLS), cfg.Username, credential)
+	resolver, err := newDirectoryResolver(cfg)
 	if err != nil {
-		log.Printf("Warning: Could not create LDAP client for SID resolution: %v", err)
+		log.Printf("Warning: %v", err)
 		log.Printf("Falling back to well-known SID/GUID resolution only")
 		resolver = gontsd.NewResolver()
-	} else {
-		resolver, err = gontsd.NewLDAPResolver(ldapClient)
-		if err != nil {
-			log.Printf("Warning: Could not create LDAP resolver: %v", err)
-			log.Printf("Falling back to well-known SID/GUID resolution only")
-			resolver = gontsd.NewResolver()
-		} else {
-			log.Printf("LDAP resolver initialized successfully")
-		}
 	}
 
 	s := &Server{
