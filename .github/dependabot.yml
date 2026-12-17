@@ -12,6 +12,14 @@ updates:
     groups:
       frontend:
         update-types: [minor, patch]
+      # Each major of the Svelte plugin supports only certain Vite majors.
+      vite:
+        patterns: [vite, "@sveltejs/vite-plugin-svelte"]
+        update-types: [major]
+    ignore:
+      # svelte-check supports TypeScript 5, 6, and 7.1 or later.
+      - dependency-name: typescript
+        versions: ["7.0.x"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
